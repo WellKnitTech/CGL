@@ -35,10 +35,30 @@ if ($RegisterProtocol) {
   exit 0
 }
 if ($RegisterTask) {
-  $py = if (Get-Command py -ErrorAction SilentlyContinue) { "py -3" } else { "python" }
-  $tr = "cmd /c $py `"$script`" --config `"$Config`" --non-interactive"
-  schtasks /Create /TN "CGL Mill" /SC MINUTE /MO 30 /TR $tr /F
-  Write-Host "Registered Task Scheduler job 'CGL Mill' every 30 minutes (IgnoreNew is inside the mill)."
+  $pyCommand = Get-Command py -ErrorAction SilentlyContinue
+  if ($pyCommand) {
+    $pythonExe = $pyCommand.Source
+    $pythonArgs = "-3 `"$script`" --config `"$Config`" --non-interactive"
+  } else {
+    $pythonCommand = Get-Command python -ErrorAction SilentlyContinue
+    if (-not $pythonCommand) { throw "CGL: Python 3 not found." }
+    $pythonExe = $pythonCommand.Source
+    $pythonArgs = "`"$script`" --config `"$Config`" --non-interactive"
+  }
+  $action = New-ScheduledTaskAction -Execute $pythonExe -Argument $pythonArgs -WorkingDirectory $PSScriptRoot
+  $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) `
+    -RepetitionInterval (New-TimeSpan -Minutes 30) `
+    -RepetitionDuration (New-TimeSpan -Days 3650)
+  $settings = New-ScheduledTaskSettingsSet `
+    -StartWhenAvailable `
+    -AllowStartIfOnBatteries `
+    -DontStopIfGoingOnBatteries `
+    -MultipleInstances IgnoreNew `
+    -ExecutionTimeLimit ([TimeSpan]::Zero)
+  $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+  Register-ScheduledTask -TaskName "CGL Mill" -Action $action -Trigger $trigger `
+    -Settings $settings -Principal $principal -Force | Out-Null
+  Write-Host "Registered SYSTEM Task Scheduler job 'CGL Mill' every 30 minutes (IgnoreNew)."
   exit 0
 }
 exit (Invoke-Cgl -ArgList $cfgArgs)
