@@ -213,6 +213,8 @@ function sanitizePayload(kind: IrisCreateKind, input: unknown): IrisRow {
       return {
         asset_type_id: String(positiveId(input.asset_type_id, "Asset type ID")),
         asset_name: requiredText(input.asset_name, "Asset name"),
+        // The default "Unspecified" status keeps the asset visible in IRIS case-list joins.
+        analysis_status_id: "1",
         ...(optional("asset_domain") ? { asset_domain: optional("asset_domain") } : {}),
         ...(optional("asset_ip") ? { asset_ip: optional("asset_ip") } : {}),
         ...(optional("asset_info") ? { asset_info: optional("asset_info") } : {}),

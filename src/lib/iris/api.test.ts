@@ -163,6 +163,7 @@ test("creates case-scoped metadata using only documented POST endpoints and payl
       assert.deepEqual(posted[3]?.body, {
         asset_type_id: "9",
         asset_name: "LAB-01",
+        analysis_status_id: "1",
         asset_ip: "198.51.100.10",
       });
       assert.ok(posted.every((request) => request.authorization === `Bearer ${API_KEY}`));

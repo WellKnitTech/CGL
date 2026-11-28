@@ -88,6 +88,7 @@ node --experimental-strip-types --test src/lib/iris/api.test.ts
 - [ ] Set the three `CGL_IRIS_*` variables only in the CGL server environment; confirm the key is absent from browser storage, page source, and browser network responses.
 - [ ] Open **IRIS case** and verify the configured CID and all four context sections match that case.
 - [ ] Add one synthetic task, evidence metadata record, IOC, and asset; confirm each appears only in the configured case in IRIS.
+- [ ] Confirm the asset appears in the case list with the default **Unspecified** analysis status.
 - [ ] Confirm evidence registration did not upload a file, and no asset was silently merged or linked.
 - [ ] Submit one matching object again and verify the UI reports a duplicate/no-op. Test a simulated offline/timeout condition and inspect IRIS before retrying.
 - [ ] Verify errors remain visible, then remove synthetic test objects manually in IRIS if required; the CGL prototype has no destructive controls.
