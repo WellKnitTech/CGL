@@ -56,7 +56,7 @@ Initials only (2 or 3 letters, e.g. `AA` / `AAM`) — no IAM. Case lead is locke
 
 ## Workbench
 
-React workbench in `src/` (demo collections + live mill command). Engine in `src/lib/ftp/`. Portable mill in `public/ftp_5_0.py`.
+React workbench in `src/` (demo collections + live mill command). Engine in `src/lib/ftp/`. Portable mill in `public/ftp_5_0.py`. Optional DFIR-IRIS case context and explicit metadata actions are documented in [the IRIS prototype guide](./docs/iris-case-workspace.md).
 
 ## License
 

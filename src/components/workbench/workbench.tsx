@@ -4,6 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DataTable } from "@/components/workbench/data-table";
 import { InventoryPanel } from "@/components/workbench/inventory-panel";
+import { IrisPanel } from "@/components/workbench/iris-panel";
 import { PathsPanel } from "@/components/workbench/paths-panel";
 import { StageRail } from "@/components/workbench/stage-rail";
 import { DEMO_CASES } from "@/lib/ftp/demo-cases";
@@ -63,13 +64,14 @@ import { loadUnattended, saveUnattended, type UnattendedConfig } from "@/lib/ftp
 import { cn } from "@/lib/utils";
 
 type Tab = "digest" | "conn" | "sys" | "hist" | "linux" | "esxi" | "files" | "win";
-type Shell = "queue" | "worklist" | "team" | "inventory" | "mill";
+type Shell = "queue" | "worklist" | "team" | "inventory" | "iris" | "mill";
 
 const SHELL: { id: Shell; label: string }[] = [
   { id: "queue", label: "Queue" },
   { id: "worklist", label: "Worklist" },
   { id: "team", label: "Team" },
   { id: "inventory", label: "Inventory" },
+  { id: "iris", label: "IRIS case" },
   { id: "mill", label: "Mill" },
 ];
 
@@ -971,6 +973,7 @@ export function Workbench() {
           <p className="text-sm text-muted">Sweep ingest to build the fleet inventory.</p>
         )
       ) : null}
+      {shell === "iris" ? <IrisPanel /> : null}
     </div>
   );
 }
