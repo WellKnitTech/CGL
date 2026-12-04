@@ -6,6 +6,7 @@ import { DataTable } from "@/components/workbench/data-table";
 import { InventoryPanel } from "@/components/workbench/inventory-panel";
 import { IrisPanel } from "@/components/workbench/iris-panel";
 import { PathsPanel } from "@/components/workbench/paths-panel";
+import { SettingsPanel } from "@/components/workbench/settings-panel";
 import { StageRail } from "@/components/workbench/stage-rail";
 import { DEMO_CASES } from "@/lib/ftp/demo-cases";
 import { buildFleet } from "@/lib/ftp/inventory";
@@ -64,7 +65,7 @@ import { loadUnattended, saveUnattended, type UnattendedConfig } from "@/lib/ftp
 import { cn } from "@/lib/utils";
 
 type Tab = "digest" | "conn" | "sys" | "hist" | "linux" | "esxi" | "files" | "win";
-type Shell = "queue" | "worklist" | "team" | "inventory" | "iris" | "mill";
+type Shell = "queue" | "worklist" | "team" | "inventory" | "iris" | "mill" | "settings";
 
 const SHELL: { id: Shell; label: string }[] = [
   { id: "queue", label: "Queue" },
@@ -73,6 +74,7 @@ const SHELL: { id: Shell; label: string }[] = [
   { id: "inventory", label: "Inventory" },
   { id: "iris", label: "IRIS case" },
   { id: "mill", label: "Mill" },
+  { id: "settings", label: "Settings" },
 ];
 
 const TAB_LABEL: Record<Tab, string> = {
@@ -701,6 +703,8 @@ export function Workbench() {
       {notice ? (
         <p className="mb-4 rounded-md border border-border bg-surface-2 px-3 py-2 text-sm text-fg">{notice}</p>
       ) : null}
+
+      {shell === "settings" ? <SettingsPanel /> : null}
 
       {shell === "mill" ? (
         <>
