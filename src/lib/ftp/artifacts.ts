@@ -14,9 +14,11 @@ function outFile(family: string, label: string): string {
 export function catalogArtifacts(r: PipelineResult): ParsedArtifact[] {
   const out: ParsedArtifact[] = [];
   const host = r.host;
+  const collection = r.collection;
   const add = (path: string, label: string, family: string, stage: StageId, rows: number, present: boolean) => {
     out.push({
       id: `${host}::${path}`,
+      collection,
       host,
       path,
       outFile: outFile(family, label),

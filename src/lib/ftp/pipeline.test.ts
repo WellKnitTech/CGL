@@ -107,6 +107,19 @@ describe("ftp 5.0 auto mill", () => {
     assert.equal(folderOf(joinWin("E:\\Results\\CSVOutput", "host", "shell_history.csv")), "E:\\Results\\CSVOutput\\host");
   });
 
+  it("keys parsed output paths by collection-name, not hostname (.1 C1)", () => {
+    const nas = runPipeline(DEMO_CASES.find((c) => c.id === "nas-02")!);
+    assert.ok(nas.collection.length > 0);
+    assert.notEqual(nas.collection, nas.host);
+    for (const a of nas.artifacts) {
+      assert.equal(a.collection, nas.collection);
+      assert.equal(
+        parsedDiskPath("E:\\Results\\CSVOutput", a.collection, a.outFile),
+        `E:\\Results\\CSVOutput\\${a.collection}\\${a.outFile}`,
+      );
+    }
+  });
+
   it("concurrent seats last-write-wins per artifact", () => {
     const a = makeEvent("h::auth.log", "done", "AA", "a");
     const b = makeEvent("h::syslog", "done", "AL", "b");

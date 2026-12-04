@@ -376,10 +376,11 @@ def ensure_kroll_batch(batch_path: Path, recmd_dir: Path | None = None, non_inte
             return target_file
 
     if non_interactive:
-        print("[NON-INTERACTIVE] Kroll_Batch.reb missing — downloading from GitHub...")
-        choice = "y"
-    else:
-        choice = input("Download Kroll_Batch.reb automatically from GitHub? (y/n): ").strip().lower()
+        # ponytail: .1 C6 — never download when --non-interactive; skip batch, keep basic RECmd mode
+        print("[NON-INTERACTIVE] Kroll_Batch.reb missing — skipping download; RECmd runs in basic mode.")
+        logging.warning("Kroll batch missing in non-interactive mode; skipping (no download).")
+        return batch_path
+    choice = input("Download Kroll_Batch.reb automatically from GitHub? (y/n): ").strip().lower()
 
     if choice != "y":
         print("[INFO] Skipping download. RECmd will run in basic mode.")
@@ -1281,7 +1282,7 @@ def maybe_manage_scheduled_task(current_config, config_path, script_dir):
     if os.name != "nt":
         return
 
-    task_name = current_config.get("scheduled_task_name", "ForensicTriageParser")
+    task_name = current_config.get("scheduled_task_name", "CGL Mill")
     frequency_minutes = scheduled_task_minutes_from_config(current_config)
     task_exists = scheduled_task_exists(task_name)
     script_path = Path(__file__).resolve()
@@ -1371,7 +1372,7 @@ def run_setup(config_path, script_dir, existing_config) -> dict:
         "sevenzip_exe": str(paths["sevenzip_exe"]),
         "recmd_exe": str(paths["recmd_exe"]),
         "kroll_batch_reb": str(paths["kroll_batch"]),
-        "scheduled_task_name": (existing_config or {}).get("scheduled_task_name", "ForensicTriageParser"),
+        "scheduled_task_name": (existing_config or {}).get("scheduled_task_name", "CGL Mill"),
         "scheduled_task_minutes": scheduled_task_minutes_from_config(existing_config),
         "do_recmd": do_recmd,
         "do_hayabusa": do_hayabusa,
@@ -1493,7 +1494,7 @@ def run_pipeline(args, config, config_path, script_dir, paths: dict):
         "sevenzip_exe": str(sevenzip_exe),
         "recmd_exe": str(recmd_exe),
         "kroll_batch_reb": str(kroll_batch),
-        "scheduled_task_name": config.get("scheduled_task_name", "ForensicTriageParser"),
+        "scheduled_task_name": config.get("scheduled_task_name", "CGL Mill"),
         "scheduled_task_minutes": scheduled_task_minutes_from_config(config),
         "do_recmd": do_recmd,
         "do_hayabusa": do_hayabusa,

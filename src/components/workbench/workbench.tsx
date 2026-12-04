@@ -565,7 +565,7 @@ export function Workbench() {
   const isLead = Boolean(me && caseLead && me === caseLead);
 
   function diskPathFor(a: ParsedArtifact) {
-    return parsedDiskPath(paths.outputRoot, a.host, a.outFile);
+    return parsedDiskPath(paths.outputRoot, a.collection, a.outFile);
   }
 
   return (

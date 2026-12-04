@@ -467,18 +467,25 @@ def process_one(item: Path, unzip_root: Path, out_root: Path) -> dict:
     if item.is_file():
         if not extract.exists():
             if not extract_archive(item, extract):
-                return {"collection": name, "status": "extract_failed", "host": name, "kind": "unknown", "users": [], "archive": item.name}
+                report = {"collection": name, "status": "extract_failed", "host": name,
+                          "kind": "unknown", "users": [], "archive": item.name}
+                dest = out_root / name
+                dest.mkdir(parents=True, exist_ok=True)
+                (dest / STAGE_MARKER).write_text(json.dumps(report, indent=2), encoding="utf-8")
+                return report
     else:
         extract = item if not extract.exists() else extract
         if item.is_dir() and not (unzip_root / name).exists():
             extract = item
     kind = classify(extract, item.name)
     host = resolve_host(extract, item.name)
-    dest = out_root / host
+    # ponytail: dest is keyed by collection-name (stem), per CGL .1 C1 — hostname stays metadata
+    dest = out_root / name
     dest.mkdir(parents=True, exist_ok=True)
     plan = plan_stages(kind)
     report: dict = {
-        "script_version": SCRIPT_VERSION, "host": host, "kind": kind, "archive": item.name,
+        "script_version": SCRIPT_VERSION, "collection": name,
+        "host": host, "kind": kind, "archive": item.name,
         "source": str(item), "extract": str(extract), "results": str(dest),
         "completed_at": utc_now(), "plan": plan, "users": [], "user_count": 0,
         "conn_rows": 0, "sys_rows": 0, "history_rows": 0, "esxi_hits": 0, "linux_hits": 0,
@@ -628,10 +635,29 @@ def main() -> int:
     if lock is None:
         print(json.dumps({"version": SCRIPT_VERSION, "status": "ignored", "reason": "IgnoreNew"}))
         return 0
+    # ponytail: durable mill log under <out>/logs/, per .1 slice contract — added after the
+    # IgnoreNew check so an ignored sweep never touches the log
+    logs_dir = out / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    logging.getLogger().addHandler(
+        logging.FileHandler(logs_dir / "mill.log", encoding="utf-8")
+    )
     try:
         items = discover(source)
         logging.info("unattended: %s collections (auto-select stages)", len(items))
-        summaries = [process_one(item, unzip, out) for item in items]
+        summaries = []
+        for item in items:
+            try:
+                summaries.append(process_one(item, unzip, out))
+            except Exception as exc:  # ponytail: partial-failure continuation per .1 slice contract
+                name = collection_stem(item)
+                logging.error("collection %s failed: %s", name, exc)
+                fail_report = {"collection": name, "status": "failed", "error": str(exc),
+                               "host": name, "kind": "unknown", "users": [], "archive": item.name}
+                dest = out / name
+                dest.mkdir(parents=True, exist_ok=True)
+                (dest / STAGE_MARKER).write_text(json.dumps(fail_report, indent=2), encoding="utf-8")
+                summaries.append(fail_report)
         velo_items = [Path(s["source"]) for s in summaries if s.get("kind") == "velo_windows" and s.get("source")]
         windows_report = None
         if velo_items:
@@ -665,7 +691,7 @@ def main() -> int:
                     s["plan"]["json_csv"] = "run"
                     s["plan"]["recmd"] = "run"
                     s["plan"]["hayabusa"] = "run"
-                    dest = out / s["host"]
+                    dest = out / s.get("collection", s.get("host", ""))
                     dest.mkdir(parents=True, exist_ok=True)
                     (dest / STAGE_MARKER).write_text(json.dumps(s, indent=2), encoding="utf-8")
         (out / "case_index.json").write_text(json.dumps(summaries, indent=2), encoding="utf-8")
@@ -700,9 +726,11 @@ def main() -> int:
         conn = open_case_db(db)
         try:
             for s in summaries:
+                # ponytail: id is the collection-name key per .1 C1; host stays a column
+                row_id = s.get("collection") or s.get("host")
                 conn.execute(
                     "INSERT OR REPLACE INTO collections(id,host,kind,archive,report_json,updated_at) VALUES(?,?,?,?,?,?)",
-                    (s.get("host"), s.get("host"), s.get("kind"), s.get("archive"), json.dumps(s), utc_now()),
+                    (row_id, s.get("host"), s.get("kind"), s.get("archive"), json.dumps(s), utc_now()),
                 )
             conn.commit()
         finally:

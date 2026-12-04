@@ -88,10 +88,10 @@ export function WorklistPanel({
                       />
                       <span className="min-w-0 flex-1 font-mono text-xs text-fg">{a.label}</span>
                       {diskPath ? (
-                        <ArtifactPath path={diskPath(a)} rel={`${a.host}\\${a.outFile}`} source={a.path} />
+                        <ArtifactPath path={diskPath(a)} rel={`${a.collection}\\${a.outFile}`} source={a.path} />
                       ) : (
                         <span className="max-w-[18rem] truncate font-mono text-[0.65rem] text-subtle" title={a.outFile}>
-                          {a.host}\\{a.outFile}
+                          {a.collection}\\{a.outFile}
                         </span>
                       )}
                       <span className="font-mono text-[0.65rem] text-muted">{a.family}</span>

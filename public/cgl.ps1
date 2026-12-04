@@ -46,6 +46,8 @@ if ($RegisterTask) {
     $pythonArgs = "`"$script`" --config `"$Config`" --non-interactive"
   }
   $action = New-ScheduledTaskAction -Execute $pythonExe -Argument $pythonArgs -WorkingDirectory $PSScriptRoot
+  # ponytail: .1 C4 — retire the legacy 4.9 task name if present
+  Unregister-ScheduledTask -TaskName "ForensicTriageParser" -Confirm:$false -ErrorAction SilentlyContinue
   $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) `
     -RepetitionInterval (New-TimeSpan -Minutes 30) `
     -RepetitionDuration (New-TimeSpan -Days 3650)

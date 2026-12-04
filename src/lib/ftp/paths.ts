@@ -143,9 +143,9 @@ export function artifactDiskPath(unzipRoot: string, archiveName: string, rel: st
   return joinWin(unzipRoot, archiveStem(archiveName), rel.replace(/[/\\]+/g, "\\"));
 }
 
-/** Parsed mill output lives under CSVOutput\\<host>\\<file>, not in the raw extract tree. */
-export function parsedDiskPath(outputRoot: string, host: string, outFile: string): string {
-  return joinWin(outputRoot, host, outFile);
+/** Parsed mill output lives under CSVOutput\<collection-name>\<file>, not in the raw extract tree (.1 C1). */
+export function parsedDiskPath(outputRoot: string, collection: string, outFile: string): string {
+  return joinWin(outputRoot, collection, outFile);
 }
 
 export function cglOpenHref(filePath: string): string {
