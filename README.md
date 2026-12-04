@@ -58,6 +58,16 @@ Initials only (2 or 3 letters, e.g. `AA` / `AAM`) — no IAM. Case lead is locke
 
 React workbench in `src/` (demo collections + live mill command). Engine in `src/lib/ftp/`. Portable mill in `public/ftp_5_0.py`. Optional DFIR-IRIS case context and explicit metadata actions are documented in [the IRIS prototype guide](./docs/iris-case-workspace.md).
 
+### Settings (GUI)
+
+The **Settings** tab configures connections and credentials without touching env files:
+
+- **DFIR-IRIS** — base URL, case ID, API key (values here override `CGL_IRIS_BASE_URL` / `CGL_IRIS_CASE_ID` / `CGL_IRIS_API_KEY`, which remain the fallback).
+- **Enrichment** — VirusTotal API key, MISP URL + auth key.
+- **Model providers** — a provider registry: Anthropic (Claude), OpenAI, Azure AI Foundry, Nous Research, DeepSeek, Groq, local Ollama, and any custom OpenAI-compatible endpoint. Each entry has an optional base-URL override, an API key, and an enabled flag.
+
+Secrets are stored server-side in a single JSON file (mode 0600, atomic writes) and are **never returned to the browser** — the UI only shows `set` / `not set` badges and write-only inputs. Default location is `$XDG_DATA_HOME/cgl/settings.json` (`~/.local/share/cgl/settings.json`); override with `CGL_SETTINGS_PATH`. Mill paths remain per-browser in the Mill tab.
+
 ## License
 
 MIT. See [LICENSE](./LICENSE).

@@ -1,5 +1,7 @@
 export type IrisConfig = { baseUrl: string; caseId: number; apiKey: string };
 
+import { storedIrisSettings } from "../settings/store.server.ts";
+
 export type IrisCreateKind = "task" | "evidence" | "ioc" | "asset";
 type IrisRow = Record<string, unknown>;
 type IrisTask = {
@@ -45,10 +47,16 @@ const ROUTES: Record<IrisCreateKind, { list: string; create: string; key: string
 
 const pendingCreates = new Map<string, Promise<IrisCreateResult>>();
 
-export function getIrisConfig(env: Record<string, string | undefined> = process.env): IrisConfig | null {
-  const baseUrl = env.CGL_IRIS_BASE_URL?.trim();
-  const rawCaseId = env.CGL_IRIS_CASE_ID?.trim();
-  const apiKey = env.CGL_IRIS_API_KEY?.trim();
+export type StoredIrisValues = { baseUrl: string; caseId: string; apiKey: string };
+
+export function getIrisConfig(
+  env: Record<string, string | undefined> = process.env,
+  stored: StoredIrisValues | null = null,
+): IrisConfig | null {
+  // GUI-configured values (server-side settings store) take precedence; env is the fallback.
+  const baseUrl = stored?.baseUrl?.trim() || env.CGL_IRIS_BASE_URL?.trim();
+  const rawCaseId = stored?.caseId?.trim() || env.CGL_IRIS_CASE_ID?.trim();
+  const apiKey = stored?.apiKey?.trim() || env.CGL_IRIS_API_KEY?.trim();
   if (!baseUrl && !rawCaseId && !apiKey) return null;
   if (!baseUrl || !rawCaseId || !apiKey) throw new Error("IRIS setup is incomplete. Configure the server-side URL, case ID, and API key.");
 
@@ -67,8 +75,14 @@ export function getIrisConfig(env: Record<string, string | undefined> = process.
   return { baseUrl: parsed.toString().replace(/\/+$/, ""), caseId, apiKey };
 }
 
+/** Settings store first, env fallback — what server functions should use. */
+export function getIrisConfigFromStore(env: Record<string, string | undefined> = process.env): IrisConfig | null {
+  const stored = storedIrisSettings(env);
+  return getIrisConfig(env, stored);
+}
+
 export async function getCaseWorkspace(
-  config: IrisConfig | null = getIrisConfig(),
+  config: IrisConfig | null = getIrisConfigFromStore(),
   fetcher: typeof fetch = fetch,
 ): Promise<IrisWorkspaceState> {
   if (!config) return { configured: false, caseId: null, message: "Set CGL_IRIS_BASE_URL, CGL_IRIS_CASE_ID, and CGL_IRIS_API_KEY on the server to connect one IRIS case." };
@@ -95,7 +109,7 @@ export async function getCaseWorkspace(
 export async function createCaseObject(
   kind: IrisCreateKind,
   input: unknown,
-  config: IrisConfig | null = getIrisConfig(),
+  config: IrisConfig | null = getIrisConfigFromStore(),
   fetcher: typeof fetch = fetch,
 ): Promise<IrisCreateResult> {
   if (!config) throw new Error("IRIS is not configured on the server.");
