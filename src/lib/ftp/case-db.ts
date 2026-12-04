@@ -12,7 +12,7 @@ import {
   type RosterEvent,
 } from "./collab";
 import { caseStorageKey, type MillPaths } from "./paths";
-import type { ReviewMap } from "./review";
+import { normalizeReviewMap, type ReviewMap } from "./review";
 import type { PipelineResult } from "./types";
 
 export type CaseFile = {
@@ -120,8 +120,12 @@ export function assignmentMap(file: CaseFile): AssignMap {
 
 export function caseStats(file: CaseFile) {
   const artifacts = Object.values(file.collections).flatMap((c) => c.artifacts ?? []);
-  const review = file.events?.length ? foldEvents(file.events) : file.review;
-  const done = artifacts.filter((a) => review[a.id]?.status === "done" || review[a.id]?.status === "na").length;
+  const review = file.events?.length ? foldEvents(file.events) : normalizeReviewMap(file.review);
+  // .1 C2: "finished" (was "done") and "na" count as reviewed.
+  const done = artifacts.filter((a) => {
+    const st = review[a.id]?.status;
+    return st === "finished" || st === "na";
+  }).length;
   return {
     hosts: Object.keys(file.collections).length,
     artifacts: artifacts.length,

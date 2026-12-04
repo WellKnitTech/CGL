@@ -41,6 +41,8 @@ powershell -File public\cgl.ps1 -RegisterProtocol    # cgl: links open CSVOutput
 
 Python 3.10+. Stdlib is enough. Optional for large Velociraptor JSON: `pip install -r requirements.txt` (`tqdm`, `orjson`, `ijson`).
 
+Full appliance setup — folder layout, `ftp_windows.py` copy, scheduled task, loopback dashboard (`npm run appliance`), disk-backed sign-off, backup (copy `E:\Results`), recovery, and operator ACL notes — is in [the appliance runbook](./docs/appliance-runbook.md).
+
 Windows Velociraptor collections use the **v4.9** mill (`ftp_windows.py`): JSON→CSV, RECmd + Kroll_Batch.reb, Hayabusa v4 dfir-timeline (per-collection as extract finishes, then bulk), `.COMPLETE` markers, chain-of-custody inventory. UAC (Linux/macOS/Synology/ESXi) uses the 5.0 parsers. Hayabusa is never run on UAC.
 
 ## Mill auto-selects stages
@@ -53,6 +55,8 @@ Windows Velociraptor collections use the **v4.9** mill (`ftp_windows.py`): JSON�
 ## Team
 
 Initials only (2 or 3 letters, e.g. `AA` / `AAM`) — no IAM. Case lead is locked until they **Pass** it. **Lead is out** is a logged takeover (PTO / sick / unreachable). Lead sees the full worklist; analysts see their pile. Worklist links open parsed files under CSVOutput.
+
+Per-CSV sign-off is disk-backed (.1): `pending | in_progress | finished | na`, NA requires a reason, and every mark is stamped with the OS user. State lives in `ftp50.case.review.json` next to the case DB, so it survives refreshes and crosses browsers on the same VM. The Queue tab reads the real mill (case DB + `mill.log`) and labels the in-browser demo preview as such.
 
 ## Workbench
 
