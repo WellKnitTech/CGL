@@ -190,7 +190,8 @@ def read_stage_marker(marker_path: Path) -> dict | None:
         text = marker_path.read_text(encoding="utf-8").strip()
         if not text:
             return {}  # legacy empty touch marker
-        return json.loads(text)
+        data = json.loads(text)
+        return data if isinstance(data, dict) else None
     except (OSError, json.JSONDecodeError):
         return {}  # legacy non-JSON
 
@@ -202,6 +203,8 @@ def has_stage_complete(marker_path: Path, expected: dict | None = None) -> bool:
     """
     data = read_stage_marker(marker_path)
     if data is None:
+        return False
+    if data.get("status") in ("failed", "extract_failed"):
         return False
     if expected is None:
         return True
