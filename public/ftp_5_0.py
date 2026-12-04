@@ -505,6 +505,16 @@ def archive_prior_output(dest: Path) -> Path | None:
     return target
 
 
+def prior_kind(extract: Path, dest: Path, archive_name: str) -> str | None:
+    """Kind of the previous run's evidence, for force-reprocess decisions."""
+    if extract.exists():
+        return classify(extract, archive_name)
+    try:
+        return json.loads((dest / STAGE_MARKER).read_text(encoding="utf-8")).get("kind")
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return None
+
+
 def process_one(item: Path, unzip_root: Path, out_root: Path, force_reprocess: bool = False) -> dict:
     name = collection_stem(item)
     if item.is_symlink():
@@ -512,11 +522,11 @@ def process_one(item: Path, unzip_root: Path, out_root: Path, force_reprocess: b
     extract = safe_collection_dir(unzip_root, name)
     dest = safe_collection_dir(out_root, name)
     if item.is_file():
-        if extract.exists() and force_reprocess:
+        if force_reprocess and prior_kind(extract, dest, item.name) != "velo_windows":
             # ponytail: velo force (rmtree + re-extract + marker clear) is owned by the
             # v4.9 Windows pipeline; only UAC/Unix kinds are refreshed here.
-            if classify(extract, item.name) != "velo_windows":
-                archive_prior_output(dest)
+            archive_prior_output(dest)
+            if extract.exists():
                 shutil.rmtree(extract)
         if not extract.exists():
             if not extract_archive(item, extract):
@@ -527,8 +537,11 @@ def process_one(item: Path, unzip_root: Path, out_root: Path, force_reprocess: b
                 write_marker(dest, report)
                 return report
     else:
-        if force_reprocess and extract.is_dir() and extract.resolve() != item.resolve():
-            shutil.rmtree(extract)
+        if force_reprocess:
+            if classify(item, item.name) != "velo_windows":
+                archive_prior_output(dest)
+            if extract.is_dir() and extract.resolve() != item.resolve():
+                shutil.rmtree(extract)
         extract = item if not extract.exists() else extract
         if item.is_dir() and not (unzip_root / name).exists():
             extract = item

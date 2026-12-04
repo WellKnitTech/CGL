@@ -1,6 +1,7 @@
 """Reprocess freshness and canonical failure status invariants for the mill (stdlib only)."""
 import importlib.util
 import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -61,6 +62,22 @@ class ReprocessFreshness(unittest.TestCase):
             # Resume semantics: an existing extract is reused, no archive is taken.
             self.assertIn("whoami", (unzip / "uac-demo" / "home" / "cbravo" / ".bash_history").read_text())
             self.assertFalse(any(p.name.startswith("uac-demo.pre-") for p in out.iterdir()))
+
+    def test_force_reprocess_archives_output_when_extract_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, unzip, out = root / "source", root / "extract", root / "out"
+            source.mkdir()
+            zipped = source / "uac-demo.zip"
+            make_uac_zip(zipped, "whoami\n")
+            mill.process_one(zipped, unzip, out)
+            shutil.rmtree(unzip / "uac-demo")  # analyst removed the extract to force a refresh
+            make_uac_zip(zipped, "NEW-SOURCE-CONTENT\n")
+            mill.process_one(zipped, unzip, out, force_reprocess=True)
+            self.assertIn("NEW-SOURCE-CONTENT", (out / "uac-demo" / "shell_history.csv").read_text())
+            prior = [p for p in out.iterdir() if p.name.startswith("uac-demo.pre-")]
+            self.assertEqual(len(prior), 1, "prior output must still be archived before overwrite")
+            self.assertIn("whoami", (prior[0] / "shell_history.csv").read_text())
 
     def test_force_reprocess_leaves_velo_extract_to_windows_mill(self):
         with tempfile.TemporaryDirectory() as tmp:
