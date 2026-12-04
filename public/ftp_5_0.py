@@ -491,21 +491,44 @@ def write_marker(dest: Path, report: dict) -> None:
     marker.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
 
-def process_one(item: Path, unzip_root: Path, out_root: Path) -> dict:
+def archive_prior_output(dest: Path) -> Path | None:
+    # ponytail: rename is the whole archive — no copy, no zipping; stale evidence survives overwrite.
+    if not dest.is_dir():
+        return None
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    target = dest.with_name(f"{dest.name}.pre-{stamp}")
+    n = 1
+    while target.exists():
+        target = dest.with_name(f"{dest.name}.pre-{stamp}-{n}")
+        n += 1
+    os.rename(dest, target)
+    return target
+
+
+def process_one(item: Path, unzip_root: Path, out_root: Path, force_reprocess: bool = False) -> dict:
     name = collection_stem(item)
     if item.is_symlink():
         raise ValueError("symlink collection is not supported")
     extract = safe_collection_dir(unzip_root, name)
     dest = safe_collection_dir(out_root, name)
     if item.is_file():
+        if extract.exists() and force_reprocess:
+            # ponytail: velo force (rmtree + re-extract + marker clear) is owned by the
+            # v4.9 Windows pipeline; only UAC/Unix kinds are refreshed here.
+            if classify(extract, item.name) != "velo_windows":
+                archive_prior_output(dest)
+                shutil.rmtree(extract)
         if not extract.exists():
             if not extract_archive(item, extract):
-                report = {"collection": name, "status": "extract_failed", "host": name,
+                report = {"collection": name, "status": "failed", "stage": "extract",
+                          "error": "extract_failed", "host": name,
                           "kind": "unknown", "users": [], "archive": item.name}
                 dest.mkdir(parents=True, exist_ok=True)
                 write_marker(dest, report)
                 return report
     else:
+        if force_reprocess and extract.is_dir() and extract.resolve() != item.resolve():
+            shutil.rmtree(extract)
         extract = item if not extract.exists() else extract
         if item.is_dir() and not (unzip_root / name).exists():
             extract = item
@@ -515,7 +538,7 @@ def process_one(item: Path, unzip_root: Path, out_root: Path) -> dict:
     dest.mkdir(parents=True, exist_ok=True)
     plan = plan_stages(kind)
     report: dict = {
-        "script_version": SCRIPT_VERSION, "collection": name,
+        "script_version": SCRIPT_VERSION, "collection": name, "status": "ok",
         "host": host, "kind": kind, "archive": item.name,
         "source": str(item), "extract": str(extract), "results": str(dest),
         "completed_at": utc_now(), "plan": plan, "users": [], "user_count": 0,
@@ -681,7 +704,7 @@ def main() -> int:
         summaries = []
         for item in items:
             try:
-                summaries.append(process_one(item, unzip, out))
+                summaries.append(process_one(item, unzip, out, force_reprocess=args.force_reprocess))
             except Exception as exc:
                 name = collection_stem(item)
                 logging.error("collection %s failed: %s", name, exc)
