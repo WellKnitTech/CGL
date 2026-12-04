@@ -631,16 +631,17 @@ def main() -> int:
     logging.info("CGL mill host=%s collections=%s extract=%s results=%s db=%s", os.name, source, unzip, out, db)
     unzip.mkdir(parents=True, exist_ok=True)
     out.mkdir(parents=True, exist_ok=True)
-    # ponytail: durable mill log under <out>/logs/, per .1 slice contract
+    lock = acquire_lock(out)
+    if lock is None:
+        print(json.dumps({"version": SCRIPT_VERSION, "status": "ignored", "reason": "IgnoreNew"}))
+        return 0
+    # ponytail: durable mill log under <out>/logs/, per .1 slice contract — added after the
+    # IgnoreNew check so an ignored sweep never touches the log
     logs_dir = out / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
     logging.getLogger().addHandler(
         logging.FileHandler(logs_dir / "mill.log", encoding="utf-8")
     )
-    lock = acquire_lock(out)
-    if lock is None:
-        print(json.dumps({"version": SCRIPT_VERSION, "status": "ignored", "reason": "IgnoreNew"}))
-        return 0
     try:
         items = discover(source)
         logging.info("unattended: %s collections (auto-select stages)", len(items))
@@ -690,9 +691,9 @@ def main() -> int:
                     s["plan"]["json_csv"] = "run"
                     s["plan"]["recmd"] = "run"
                     s["plan"]["hayabusa"] = "run"
-                dest = out / s.get("collection", s.get("host", ""))
-                dest.mkdir(parents=True, exist_ok=True)
-                (dest / STAGE_MARKER).write_text(json.dumps(s, indent=2), encoding="utf-8")
+                    dest = out / s.get("collection", s.get("host", ""))
+                    dest.mkdir(parents=True, exist_ok=True)
+                    (dest / STAGE_MARKER).write_text(json.dumps(s, indent=2), encoding="utf-8")
         (out / "case_index.json").write_text(json.dumps(summaries, indent=2), encoding="utf-8")
         fleet: dict[str, dict] = {}
         for s in summaries:
