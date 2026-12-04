@@ -29,14 +29,14 @@ npm run dev
 ## Windows lab
 
 ```bat
-py -3 ftp_5_0.py --source E:\data_ingest --unzip E:\Results\Extracted --out E:\Results\CSVOutput --db E:\Results\ftp50.case.db --analyst AA --non-interactive
+py -3 public\ftp_5_0.py --source E:\data_ingest --unzip E:\Results\Extracted --out E:\Results\CSVOutput --db E:\Results\ftp50.case.db --analyst AA --non-interactive
 ```
 
-Or drop `ftp_5_0.py`, `cgl.cmd`, and `ftp50.json` on the share and run `cgl.cmd`.
+Or copy the `public` folder to the lab share and run `public\cgl.cmd`.
 
 ```powershell
-powershell -File cgl.ps1 -RegisterTask        # 30-min IgnoreNew sweep
-powershell -File cgl.ps1 -RegisterProtocol    # cgl: links open CSVOutput in Explorer
+powershell -File public\cgl.ps1 -RegisterTask        # run PowerShell as Administrator; SYSTEM task, 30-min IgnoreNew sweep
+powershell -File public\cgl.ps1 -RegisterProtocol    # cgl: links open CSVOutput in Explorer
 ```
 
 Python 3.10+. Stdlib is enough. Optional for large Velociraptor JSON: `pip install -r requirements.txt` (`tqdm`, `orjson`, `ijson`).
@@ -56,7 +56,7 @@ Initials only (2 or 3 letters, e.g. `AA` / `AAM`) — no IAM. Case lead is locke
 
 ## Workbench
 
-React workbench in `src/` (demo collections + live mill command). Engine in `src/lib/ftp/`. Portable mill in `public/ftp_5_0.py`.
+React workbench in `src/` (demo collections + live mill command). Engine in `src/lib/ftp/`. Portable mill in `public/ftp_5_0.py`. Optional DFIR-IRIS case context and explicit metadata actions are documented in [the IRIS prototype guide](./docs/iris-case-workspace.md).
 
 ## License
 
