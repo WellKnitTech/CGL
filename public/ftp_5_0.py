@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import ctypes
 import json
 import logging
 import os
@@ -100,41 +99,31 @@ def read_text(path: Path) -> str:
         return ""
 
 
-def pid_alive(pid: int) -> bool:
-    """True if pid exists. Never TerminateProcess — os.kill on Windows would kill it."""
-    if pid <= 0:
-        return False
-    if os.name == "nt":
-        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-        handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
-        if handle:
-            ctypes.windll.kernel32.CloseHandle(handle)
-            return True
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
-
-
 def sqlite_ro_uri(path: Path) -> str:
     return path.resolve().as_uri() + "?mode=ro"
 
 
+def valid_component(name: str) -> bool:
+    return (bool(name) and name not in (".", "..") and name == name.rstrip(" .")
+            and not WIN_BAD.search(name) and not any(ord(c) < 32 for c in name)
+            and not re.match(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", name, re.I))
+
+
 def safe_member_name(name: str) -> str | None:
     name = name.replace("\\", "/")
-    if re.match(r"^[A-Za-z]:", name):
-        name = name[2:]
-    name = name.lstrip("/")
-    parts: list[str] = []
-    for part in name.split("/"):
-        if part in ("", ".", ".."):
-            continue
-        part = WIN_BAD.sub("_", part).rstrip(" .")
-        if part:
-            parts.append(part)
-    return "/".join(parts) if parts else None
+    if name.startswith("/") or re.match(r"^[A-Za-z]:", name):
+        return None
+    parts = [part for part in name.split("/") if part not in ("", ".")]
+    return "/".join(parts) if parts and all(valid_component(p) for p in parts) else None
+
+
+def safe_collection_dir(root: Path, name: str) -> Path:
+    if not valid_component(name):
+        raise ValueError(f"invalid collection name: {name!r}")
+    dest = root / name
+    if dest.is_symlink() or (dest.exists() and not dest.is_dir()):
+        raise ValueError(f"unsafe collection directory: {name!r}")
+    return dest
 
 
 def load_mill_config(path: Path | None) -> dict:
@@ -156,20 +145,27 @@ def resolve_roots(args) -> tuple[Path, Path, Path, Path, str]:
     return Path(source), Path(unzip), Path(out), Path(db), analyst
 
 
-def acquire_lock(out: Path) -> Path | None:
-    lock = out / LOCK_NAME
-    if lock.is_file():
-        try:
-            pid = int(lock.read_text(encoding="utf-8").strip().split()[0])
-            if pid_alive(pid):
-                logging.info("IgnoreNew — pid %s still holds the lock. Exiting.", pid)
-                return None
-            lock.unlink(missing_ok=True)
-        except (ValueError, OSError):
-            lock.unlink(missing_ok=True)
+def acquire_lock(out: Path):
+    # ponytail: OS file locks avoid PID reuse and check-then-write races; keep inode stable.
     out.mkdir(parents=True, exist_ok=True)
-    lock.write_text(f"{os.getpid()} {utc_now()}\n", encoding="utf-8")
-    return lock
+    handle = open(out / LOCK_NAME, "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            if not handle.read(1):
+                handle.write(b"0")
+                handle.flush()
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return handle
+    except OSError:
+        handle.close()
+        logging.info("IgnoreNew — another mill holds the lock. Exiting.")
+        return None
 
 
 def classify(extract: Path, archive_name: str = "") -> str:
@@ -210,6 +206,8 @@ def classify(extract: Path, archive_name: str = "") -> str:
 
 
 def extract_archive(src: Path, dest: Path) -> bool:
+    if dest.is_symlink():
+        return False
     dest.mkdir(parents=True, exist_ok=True)
     suf = "".join(src.suffixes).lower()
     try:
@@ -218,25 +216,31 @@ def extract_archive(src: Path, dest: Path) -> bool:
             return True
         if suf.endswith(".zip"):
             with zipfile.ZipFile(src, "r") as z:
+                if any(not safe_member_name(i.filename) for i in z.infolist()):
+                    raise ValueError("unsafe archive member")
                 for info in z.infolist():
-                    rel = safe_member_name(info.filename)
-                    if not rel or info.is_dir() or rel.endswith("/"):
+                    if info.is_dir():
                         continue
+                    rel = safe_member_name(info.filename)
                     target = dest.joinpath(*rel.split("/"))
                     target.parent.mkdir(parents=True, exist_ok=True)
+                    if target.is_symlink() or not target.resolve().is_relative_to(dest.resolve()):
+                        raise ValueError("unsafe extraction target")
                     with z.open(info) as src_f, open(target, "wb") as out_f:
                         shutil.copyfileobj(src_f, out_f)
             return True
         if any(suf.endswith(x) for x in (".tar", ".tar.gz", ".tgz", ".tar.bz2")):
             with tarfile.open(src, "r:*") as t:
+                if any(m.isfile() and not safe_member_name(m.name) for m in t.getmembers()):
+                    raise ValueError("unsafe archive member")
                 for member in t.getmembers():
                     if not member.isfile():
                         continue
                     rel = safe_member_name(member.name)
-                    if not rel:
-                        continue
                     target = dest.joinpath(*rel.split("/"))
                     target.parent.mkdir(parents=True, exist_ok=True)
+                    if target.is_symlink() or not target.resolve().is_relative_to(dest.resolve()):
+                        raise ValueError("unsafe extraction target")
                     src_f = t.extractfile(member)
                     if src_f is None:
                         continue
@@ -245,8 +249,10 @@ def extract_archive(src: Path, dest: Path) -> bool:
             return True
     except Exception as e:
         logging.error("extract failed %s: %s", src, e)
+        shutil.rmtree(dest)
         return False
     logging.error("unsupported archive %s", src)
+    shutil.rmtree(dest)
     return False
 
 
@@ -455,23 +461,49 @@ def open_case_db(db_path: Path) -> sqlite3.Connection:
 
 
 def collection_stem(item: Path) -> str:
-    name = item.stem if item.is_file() else item.name
-    if name.endswith(".tar"):
-        name = Path(name).stem
+    name = item.name
+    if item.is_file():
+        for ext in (".tar.gz", ".tar.bz2", ".tgz", ".tar", ".zip"):
+            if name.lower().endswith(ext):
+                return name[:-len(ext)]
     return name
+
+
+def validate_collection_keys(items: list[Path]) -> None:
+    seen: set[str] = set()
+    for item in items:
+        name = collection_stem(item)
+        if not valid_component(name) or name.casefold() in seen:
+            raise ValueError(f"invalid or colliding collection name: {name!r}")
+        seen.add(name.casefold())
+
+
+def failed_report(item: Path, exc: Exception) -> dict:
+    return {"collection": collection_stem(item), "status": "failed",
+            "error": type(exc).__name__, "host": collection_stem(item),
+            "kind": "unknown", "users": [], "archive": item.name}
+
+
+def write_marker(dest: Path, report: dict) -> None:
+    marker = dest / STAGE_MARKER
+    if marker.is_symlink():
+        raise ValueError("unsafe completion marker")
+    marker.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
 
 def process_one(item: Path, unzip_root: Path, out_root: Path) -> dict:
     name = collection_stem(item)
-    extract = unzip_root / name
+    if item.is_symlink():
+        raise ValueError("symlink collection is not supported")
+    extract = safe_collection_dir(unzip_root, name)
+    dest = safe_collection_dir(out_root, name)
     if item.is_file():
         if not extract.exists():
             if not extract_archive(item, extract):
                 report = {"collection": name, "status": "extract_failed", "host": name,
                           "kind": "unknown", "users": [], "archive": item.name}
-                dest = out_root / name
                 dest.mkdir(parents=True, exist_ok=True)
-                (dest / STAGE_MARKER).write_text(json.dumps(report, indent=2), encoding="utf-8")
+                write_marker(dest, report)
                 return report
     else:
         extract = item if not extract.exists() else extract
@@ -480,7 +512,6 @@ def process_one(item: Path, unzip_root: Path, out_root: Path) -> dict:
     kind = classify(extract, item.name)
     host = resolve_host(extract, item.name)
     # ponytail: dest is keyed by collection-name (stem), per CGL .1 C1 — hostname stays metadata
-    dest = out_root / name
     dest.mkdir(parents=True, exist_ok=True)
     plan = plan_stages(kind)
     report: dict = {
@@ -518,7 +549,7 @@ def process_one(item: Path, unzip_root: Path, out_root: Path) -> dict:
     users = collect_users(extract, extra)
     report["users"] = users
     report["user_count"] = len(users)
-    (dest / STAGE_MARKER).write_text(json.dumps(report, indent=2), encoding="utf-8")
+    write_marker(dest, report)
     return report
 
 
@@ -533,11 +564,13 @@ def copy_hayabusa_into_hosts(out_root: Path, summaries: list[dict]) -> None:
         s = by_stem.get(csv_path.stem)
         if not s:
             continue
-        dest = out_root / s["host"] / "hayabusa.csv"
+        dest = safe_collection_dir(out_root, s["collection"]) / "hayabusa.csv"
         dest.parent.mkdir(parents=True, exist_ok=True)
         try:
+            if dest.is_symlink():
+                raise ValueError("unsafe hayabusa output")
             shutil.copy2(csv_path, dest)
-        except OSError as e:
+        except (OSError, ValueError) as e:
             logging.warning("copy hayabusa %s: %s", csv_path, e)
 
 
@@ -635,28 +668,27 @@ def main() -> int:
     if lock is None:
         print(json.dumps({"version": SCRIPT_VERSION, "status": "ignored", "reason": "IgnoreNew"}))
         return 0
-    # ponytail: durable mill log under <out>/logs/, per .1 slice contract — added after the
-    # IgnoreNew check so an ignored sweep never touches the log
-    logs_dir = out / "logs"
-    logs_dir.mkdir(parents=True, exist_ok=True)
-    logging.getLogger().addHandler(
-        logging.FileHandler(logs_dir / "mill.log", encoding="utf-8")
-    )
+    handler = None
     try:
+        # ponytail: log only for the lock owner; always release it and the handler.
+        logs_dir = out / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        handler = logging.FileHandler(logs_dir / "mill.log", encoding="utf-8")
+        logging.getLogger().addHandler(handler)
         items = discover(source)
+        validate_collection_keys(items)
         logging.info("unattended: %s collections (auto-select stages)", len(items))
         summaries = []
         for item in items:
             try:
                 summaries.append(process_one(item, unzip, out))
-            except Exception as exc:  # ponytail: partial-failure continuation per .1 slice contract
+            except Exception as exc:
                 name = collection_stem(item)
                 logging.error("collection %s failed: %s", name, exc)
-                fail_report = {"collection": name, "status": "failed", "error": str(exc),
-                               "host": name, "kind": "unknown", "users": [], "archive": item.name}
-                dest = out / name
+                fail_report = failed_report(item, exc)
+                dest = safe_collection_dir(out, name)
                 dest.mkdir(parents=True, exist_ok=True)
-                (dest / STAGE_MARKER).write_text(json.dumps(fail_report, indent=2), encoding="utf-8")
+                write_marker(dest, fail_report)
                 summaries.append(fail_report)
         velo_items = [Path(s["source"]) for s in summaries if s.get("kind") == "velo_windows" and s.get("source")]
         windows_report = None
@@ -688,12 +720,18 @@ def main() -> int:
             for s in summaries:
                 if s.get("kind") == "velo_windows":
                     s["windows"] = "v4.9"
+                    stage_state = windows_report.get("collections", {}).get(s["collection"], {})
+                    s["windows_stages"] = stage_state
+                    if any(value == "failed" for value in stage_state.values()) or any(
+                        e.get("collection") == s["collection"] for e in windows_report.get("errors", [])
+                    ):
+                        s["status"] = "failed"
                     s["plan"]["json_csv"] = "run"
                     s["plan"]["recmd"] = "run"
                     s["plan"]["hayabusa"] = "run"
-                    dest = out / s.get("collection", s.get("host", ""))
+                    dest = safe_collection_dir(out, s["collection"])
                     dest.mkdir(parents=True, exist_ok=True)
-                    (dest / STAGE_MARKER).write_text(json.dumps(s, indent=2), encoding="utf-8")
+                    write_marker(dest, s)
         (out / "case_index.json").write_text(json.dumps(summaries, indent=2), encoding="utf-8")
         fleet: dict[str, dict] = {}
         for s in summaries:
@@ -740,7 +778,10 @@ def main() -> int:
                           "paths": {"source": str(source), "unzip": str(unzip), "out": str(out), "db": str(db)}}, indent=2))
         return 0
     finally:
-        lock.unlink(missing_ok=True)
+        if handler is not None:
+            logging.getLogger().removeHandler(handler)
+            handler.close()
+        lock.close()
 
 
 if __name__ == "__main__":
