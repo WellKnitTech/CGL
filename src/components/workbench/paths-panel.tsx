@@ -132,7 +132,7 @@ export function PathsPanel({
           Copy mill command
         </Button>
         <Button type="button" variant="ghost" size="sm" onClick={() => void copy(task)}>
-          Copy schtasks
+          Copy -RegisterTask
         </Button>
         <Button type="button" variant="ghost" size="sm" onClick={downloadConfig}>
           Download ftp50.json

@@ -56,10 +56,13 @@ import {
   type RosterEvent,
 } from "@/lib/ftp/collab";
 import { PresenceBar } from "@/components/workbench/presence-bar";
+import { MillQueuePanel } from "@/components/workbench/mill-queue-panel";
 import { loadPaths, savePaths, parsedDiskPath, type MillPaths } from "@/lib/ftp/paths";
 import { WorklistPanel } from "@/components/workbench/worklist-panel";
 import { idleStages, peekKind, runPipeline } from "@/lib/ftp/pipeline";
-import { loadReview, type ReviewMap } from "@/lib/ftp/review";
+import { loadMillDiskStatus, loadMillReview, saveMillReviewEvent } from "@/lib/ftp/mill-functions";
+import type { MillDiskStatus } from "@/lib/ftp/mill-view";
+import { loadReview, type ReviewMap, type ReviewStatus } from "@/lib/ftp/review";
 import type { ParsedArtifact, PipelineResult, StageId } from "@/lib/ftp/types";
 import { loadUnattended, saveUnattended, type UnattendedConfig } from "@/lib/ftp/watch";
 import { cn } from "@/lib/utils";
@@ -115,6 +118,10 @@ export function Workbench() {
   const [coverOpen, setCoverOpen] = useState(false);
   const [peers, setPeers] = useState<Presence[]>([]);
   const [lastLine, setLastLine] = useState<string | null>(null);
+  // .1 Slice 3: real mill state from disk (server-mediated), null until read.
+  const [mill, setMill] = useState<MillDiskStatus | null>(null);
+  const [millError, setMillError] = useState<string | null>(null);
+  const [millRefreshing, setMillRefreshing] = useState(false);
   const seatA = useMemo(() => newSeatId("a"), []);
   const channelRef = useRef<BroadcastChannel | null>(null);
   const eventsRef = useRef(events);
@@ -150,7 +157,11 @@ export function Workbench() {
 
   const teamRows = team.map((initials) => {
     const pile = pileFor(initials, initials === normalizeInitials(paths.analyst));
-    const open = pile.filter((a) => (review[a.id]?.status ?? "open") === "open").length;
+    // .1 C2: open work = anything not finished/na.
+    const open = pile.filter((a) => {
+      const st = review[a.id]?.status ?? "pending";
+      return st !== "finished" && st !== "na";
+    }).length;
     return {
       initials,
       hosts: Object.values(assignMap).filter((a) => a.assignee === initials).length,
@@ -221,9 +232,11 @@ export function Workbench() {
         return cfg;
       });
       setNotice(
+        // Honesty gate (.1 G0/C10): the browser sweep is a demo preview — it
+        // never writes the case DB; only the real mill does.
         reason === "schedule"
-          ? `Unattended sweep finished (${DEMO_CASES.length} collections).`
-          : `Ingest sweep finished. Wrote case DB ${paths.dbPath} (${DEMO_CASES.length} hosts).`,
+          ? `Demo preview sweep finished (${DEMO_CASES.length} collections) — in-browser only; the scheduled CGL Mill task writes the real output.`
+          : `Demo preview sweep finished (${DEMO_CASES.length} collections) — parsed in this browser. The scheduled CGL Mill task writes ${paths.dbPath}.`,
       );
     },
     [paths],
@@ -237,6 +250,35 @@ export function Workbench() {
     }, ms);
     return () => window.clearInterval(id);
   }, [watch.enabled, watch.minutes, sweep]);
+
+  /**
+   * .1 Slices 2–3: disk-backed review + mill status via the server. Poll keeps
+   * a second browser (or a browser that sat idle through a mill run) in sync —
+   * localStorage/BroadcastChannel only ever bridged tabs of one browser.
+   */
+  const refreshDiskState = useCallback(async () => {
+    setMillRefreshing(true);
+    try {
+      const [log, status] = await Promise.all([loadMillReview(), loadMillDiskStatus()]);
+      setEvents((prev) => {
+        const next = mergeEventLogs(prev, log.events);
+        setReview(foldEvents(next));
+        return next;
+      });
+      setMill(status);
+      setMillError(null);
+    } catch (e) {
+      setMillError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setMillRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshDiskState();
+    const id = window.setInterval(() => void refreshDiskState(), 30_000);
+    return () => window.clearInterval(id);
+  }, [refreshDiskState]);
 
   const selfPresence: Presence = {
     seatId: seatA,
@@ -436,8 +478,30 @@ export function Workbench() {
     setCoverOpen(false);
     setWitness("");
   }
-  function applyMark(id: string, status: ReviewMap[string]["status"], by: string, seatId: string) {
-    ingestEvent(makeEvent(id, status, by, seatId), true);
+  /**
+   * .1 Slice 2: optimistic local mark, then the durable server write. The
+   * server stamps canonical `at` + OS user; on success we re-ingest the stored
+   * event (same eventId, so the optimistic copy is replaced, not duplicated).
+   */
+  function applyMark(id: string, status: ReviewStatus, by: string, seatId: string, reason?: string) {
+    const trimmed = (reason ?? "").trim();
+    if (status === "na" && trimmed.length < 3) {
+      setNotice("N/A requires a reason (at least 3 characters).");
+      return;
+    }
+    const event = makeEvent(id, status, by, seatId, status === "na" ? trimmed : "");
+    ingestEvent(event, true);
+    void saveMillReviewEvent({
+      data: { eventId: event.eventId, artifactId: id, status, by, reason: event.reason, seatId },
+    })
+      .then((stored) => {
+        ingestEvent(stored, true);
+      })
+      .catch((e) => {
+        setNotice(
+          `Disk sign-off failed: ${e instanceof Error ? e.message : String(e)} — the change is only in this browser.`,
+        );
+      });
   }
   function onPaths(next: MillPaths) {
     saveCase({ ...caseFile, review, events, assigns, roster, lead: leads, paths, dbPath: paths.dbPath, analyst: paths.analyst });
@@ -510,7 +574,7 @@ export function Workbench() {
   const caseHint =
     hint.hosts > 0
       ? `Case DB ${paths.dbPath} · ${hint.hosts} hosts · ${hint.done}/${hint.artifacts} reviewed`
-      : `Case DB ${paths.dbPath} — empty until you sweep or open a file.`;
+      : `Case DB ${paths.dbPath} — nothing parsed in this browser yet; the Queue tab shows what the mill wrote to disk.`;
 
   function toggleWatch() {
     setWatch((w) => {
@@ -736,6 +800,14 @@ export function Workbench() {
             <a href="/ftp_5_0.py" download className="inline-flex h-11 items-center justify-center rounded-sm border border-border px-4 text-sm text-muted hover:bg-surface-2 hover:text-fg">
               Download ftp_5_0.py
             </a>
+            <a
+              href="/ftp_windows.py"
+              download
+              title="Required next to ftp_5_0.py — Velociraptor Windows collections delegate to it"
+              className="inline-flex h-11 items-center justify-center rounded-sm border border-border px-4 text-sm text-muted hover:bg-surface-2 hover:text-fg"
+            >
+              Download ftp_windows.py
+            </a>
             <a href="/cgl.cmd" download className="inline-flex h-11 items-center justify-center rounded-sm border border-border px-4 text-sm text-muted hover:bg-surface-2 hover:text-fg">
               Download cgl.cmd
             </a>
@@ -779,8 +851,11 @@ export function Workbench() {
 
       {shell === "queue" ? (
         <>
+          <MillQueuePanel mill={mill} error={millError} refreshing={millRefreshing} onRefresh={() => void refreshDiskState()} />
           <section className="mb-6">
-            <p className="mb-2 font-mono text-[0.65rem] uppercase tracking-wider text-subtle">Ingest queue</p>
+            <p className="mb-2 font-mono text-[0.65rem] uppercase tracking-wider text-subtle">
+              Demo preview — in-browser collections (not the mill)
+            </p>
             <div className="flex flex-wrap gap-2">
               {DEMO_CASES.map((c) => {
                 const kind = results[c.id]?.kind ?? peekKind(c);
@@ -947,7 +1022,7 @@ export function Workbench() {
               review={review}
               analyst={me}
               title={isLead ? `Lead board · all hosts` : `${me || "you"} · your pile`}
-              onMark={(id, status) => applyMark(id, status, me, seatA)}
+              onMark={(id, status, reason) => applyMark(id, status, me, seatA, reason)}
               assigneeByHost={assigneeByHost}
               onTakeHost={takeByHost}
               diskPath={diskPathFor}
@@ -958,7 +1033,7 @@ export function Workbench() {
                 review={review}
                 analyst={me}
                 title={`${pin} · pinned`}
-                onMark={(id, status) => applyMark(id, status, me, seatA)}
+                onMark={(id, status, reason) => applyMark(id, status, me, seatA, reason)}
                 assigneeByHost={assigneeByHost}
                 onTakeHost={takeByHost}
                 diskPath={diskPathFor}

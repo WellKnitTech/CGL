@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { DEMO_CASES } from "./demo-cases.ts";
 import { inventoryCsv, toCsv } from "./csv.ts";
 import { buildFleet } from "./inventory.ts";
 import { planStages } from "./plan.ts";
-import { millCommand, pathWarnings, pathsConfig, trimPaths, parsedDiskPath, folderOf, joinWin } from "./paths.ts";
+import { millCommand, millTaskCommand, pathWarnings, pathsConfig, trimPaths, parsedDiskPath, folderOf, joinWin } from "./paths.ts";
 import { foldAssignments, foldEvents, foldLead, foldRoster, isSeatInitials, makeAssign, makeEvent, makeLead, makeRoster, mergeEventLogs, normalizeInitials, teamList } from "./collab.ts";
+import { mapLegacyStatus } from "./review.ts";
+import { appendReviewEvent, loadReviewLog, millDiskPaths, readMillStatus, reviewSidecarPath } from "./mill-store.server.ts";
 import { runPipeline } from "./pipeline.ts";
 
 describe("ftp 5.0 auto mill", () => {
@@ -121,12 +127,26 @@ describe("ftp 5.0 auto mill", () => {
   });
 
   it("concurrent seats last-write-wins per artifact", () => {
-    const a = makeEvent("h::auth.log", "done", "AA", "a");
-    const b = makeEvent("h::syslog", "done", "AL", "b");
-    const later = { ...makeEvent("h::auth.log", "open", "AL", "b"), at: "2099-01-01T00:00:00Z" };
+    const a = makeEvent("h::auth.log", "finished", "AA", "a");
+    const b = makeEvent("h::syslog", "finished", "AL", "b");
+    const later = { ...makeEvent("h::auth.log", "pending", "AL", "b"), at: "2099-01-01T00:00:00Z" };
     const folded = foldEvents(mergeEventLogs([a, b], [later]));
-    assert.equal(folded["h::auth.log"].status, "open");
-    assert.equal(folded["h::syslog"].status, "done");
+    assert.equal(folded["h::auth.log"].status, "pending");
+    assert.equal(folded["h::syslog"].status, "finished");
+  });
+
+  it("legacy open/done review events fold into the .1 sign-off vocabulary", () => {
+    assert.equal(mapLegacyStatus("open"), "pending");
+    assert.equal(mapLegacyStatus("done"), "finished");
+    assert.equal(mapLegacyStatus("na"), "na");
+    const legacy = { ...makeEvent("h::auth.log", "finished", "AA", "a"), status: "done" as never };
+    assert.equal(foldEvents([legacy])["h::auth.log"].status, "finished");
+  });
+
+  it("scheduled task render points at cgl.ps1 -RegisterTask, not bare schtasks (.1 C4)", () => {
+    const cmd = millTaskCommand(trimPaths({ sourceRoot: "E:\\data_ingest", unzipRoot: "E:\\e", outputRoot: "E:\\o", dbPath: "E:\\d.db", analyst: "AA" }));
+    assert.match(cmd, /cgl\.ps1 -RegisterTask/);
+    assert.doesNotMatch(cmd, /schtasks \/Create/);
   });
 
   it("assigns collections by initials and last write wins", () => {
@@ -179,5 +199,93 @@ describe("ftp 5.0 auto mill", () => {
       at: "2099-01-05T00:00:00Z",
     };
     assert.equal(foldLead([claim, steal, pass, lateSteal, noReason, cover]), "AL");
+  });
+});
+
+describe("disk-backed review sidecar (.1 Slice 2)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cgl-review-"));
+  const env = { CGL_CASE_DB: join(dir, "ftp50.case.db"), CGL_CSV_OUTPUT: join(dir, "CSVOutput") };
+
+  it("sidecar path sits next to the case DB", () => {
+    assert.equal(reviewSidecarPath("E:\\Results\\ftp50.case.db"), "E:\\Results\\ftp50.case.review.json");
+    assert.equal(millDiskPaths(env).caseDb, env.CGL_CASE_DB);
+  });
+
+  it("NA without a reason is rejected; a valid NA is stamped with the OS user", () => {
+    assert.throws(() => appendReviewEvent({ artifactId: "c::shell_history.csv", status: "na", by: "AA" }, env), /reason/);
+    assert.throws(
+      () => appendReviewEvent({ artifactId: "c::shell_history.csv", status: "na", by: "AA", reason: "  x  " }, env),
+      /reason/,
+    );
+    const stored = appendReviewEvent(
+      { artifactId: "c::shell_history.csv", status: "na", by: "aa", reason: "host outside scope" },
+      { ...env, USERNAME: "jdoe", USERDNSDOMAIN: "CORP.LOCAL" },
+    );
+    assert.equal(stored.by, "AA");
+    assert.equal(stored.osUser, "jdoe@CORP.LOCAL");
+    assert.equal(stored.reason, "host outside scope");
+  });
+
+  it("events round-trip through the sidecar and dedupe by eventId (server copy wins)", () => {
+    const ok = appendReviewEvent({ eventId: "fixed-1", artifactId: "c::users.csv", status: "finished", by: "AL" }, env);
+    assert.equal(ok.eventId, "fixed-1");
+    const log = loadReviewLog(env);
+    const ids = log.events.map((e) => e.eventId);
+    assert.ok(ids.includes("fixed-1"));
+    // server re-stamps the same eventId: no duplicate row
+    appendReviewEvent({ eventId: "fixed-1", artifactId: "c::users.csv", status: "in_progress", by: "AL" }, env);
+    assert.equal(loadReviewLog(env).events.filter((e) => e.eventId === "fixed-1").length, 1);
+    const folded = foldEvents(loadReviewLog(env).events);
+    assert.equal(folded["c::users.csv"].status, "in_progress");
+  });
+
+  it("missing sidecar reads as an empty log, not an error", () => {
+    const log = loadReviewLog({ CGL_CASE_DB: join(dir, "absent.db") });
+    assert.equal(log.events.length, 0);
+  });
+});
+
+describe("mill disk status (.1 Slice 3)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cgl-mill-"));
+  const outRoot = join(dir, "CSVOutput");
+  const env = { CGL_CASE_DB: join(dir, "ftp50.case.db"), CGL_CSV_OUTPUT: outRoot };
+
+  it("reads real collections rows (incl. failures) and the mill log tail from disk", () => {
+    const db = new DatabaseSync(env.CGL_CASE_DB);
+    db.exec(`CREATE TABLE collections (
+      id TEXT PRIMARY KEY, host TEXT NOT NULL, kind TEXT NOT NULL, archive TEXT,
+      report_json TEXT NOT NULL, updated_at TEXT NOT NULL
+    )`);
+    db.prepare("INSERT INTO collections VALUES(?,?,?,?,?,?)").run(
+      "uac-demo", "app-01", "uac_linux", "uac-demo.zip",
+      JSON.stringify({ collection: "uac-demo", status: "extract_failed", completed_at: "2026-12-03T00:00:00Z" }),
+      "2026-12-03T00:00:01Z",
+    );
+    db.prepare("INSERT INTO collections VALUES(?,?,?,?,?,?)").run(
+      "nas-demo", "fileserver-02", "uac_synology", "nas-demo.zip",
+      JSON.stringify({ collection: "nas-demo", completed_at: "2026-12-03T00:00:02Z" }),
+      "2026-12-03T00:00:03Z",
+    );
+    db.close();
+    mkdirSync(join(outRoot, "logs"), { recursive: true });
+    writeFileSync(join(outRoot, "logs", "mill.log"), "line1\n2026 | ERROR | collection uac-demo failed: boom\n");
+
+    const status = readMillStatus(env);
+    assert.equal(status.dbAvailable, true);
+    assert.equal(status.collections.length, 2);
+    const failed = status.collections.find((c) => c.id === "uac-demo")!;
+    assert.equal(failed.status, "extract_failed"); // surfaced, not hidden
+    assert.equal(failed.host, "app-01");
+    const ok = status.collections.find((c) => c.id === "nas-demo")!;
+    assert.equal(ok.status, "ok"); // no status field on the marker = success
+    assert.equal(status.log.available, true);
+    assert.ok(status.log.tail.some((l) => l.includes("uac-demo failed")));
+  });
+
+  it("missing DB degrades to a labeled unavailable state, never demo data", () => {
+    const status = readMillStatus({ CGL_CASE_DB: join(dir, "missing.db"), CGL_CSV_OUTPUT: join(dir, "nope") });
+    assert.equal(status.dbAvailable, false);
+    assert.equal(status.collections.length, 0);
+    assert.match(status.dbError ?? "", /not found/);
   });
 });

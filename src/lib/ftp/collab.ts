@@ -1,13 +1,16 @@
-import type { ReviewMap, ReviewStatus } from "./review";
+import { mapLegacyStatus, type ReviewMap, type ReviewStatus } from "./review";
 
 export type ReviewEvent = {
   eventId: string;
   artifactId: string;
   status: ReviewStatus;
-  note: string;
+  /** NA reason (.1 C2 — required for "na", empty otherwise). */
+  reason: string;
   by: string;
   seatId: string;
   at: string;
+  /** OS user stamp applied by the server on durable writes (.1 C3). */
+  osUser?: string;
 };
 
 export type Presence = {
@@ -102,12 +105,18 @@ export function channelName(dbPath: string) {
   return `ftp50.live::${dbPath.trim().toLowerCase() || "default"}`;
 }
 
-export function makeEvent(artifactId: string, status: ReviewStatus, by: string, seatId: string): ReviewEvent {
+export function makeEvent(
+  artifactId: string,
+  status: ReviewStatus,
+  by: string,
+  seatId: string,
+  reason = "",
+): ReviewEvent {
   return {
     eventId: newEventId(),
     artifactId,
     status,
-    note: "",
+    reason,
     by: normalizeInitials(by) || "A",
     seatId,
     at: new Date().toISOString(),
@@ -120,7 +129,14 @@ export function foldEvents(events: ReviewEvent[]): ReviewMap {
   );
   const map: ReviewMap = {};
   for (const e of sorted) {
-    map[e.artifactId] = { status: e.status, note: e.note, by: e.by, at: e.at };
+    // .1 C2: pre-.1 "open"/"done" events still fold into the new vocabulary.
+    map[e.artifactId] = {
+      status: mapLegacyStatus(e.status),
+      reason: e.reason ?? "",
+      by: e.by,
+      at: e.at,
+      osUser: e.osUser,
+    };
   }
   return map;
 }

@@ -113,9 +113,15 @@ export function millCommand(p: MillPaths): string {
   return `py -3 ftp_5_0.py --source ${q(t.sourceRoot)} --unzip ${q(t.unzipRoot)} --out ${q(t.outputRoot)} --db ${q(t.dbPath)}${by}${toolFlags(t)} --non-interactive`;
 }
 
-export function millTaskCommand(p: MillPaths): string {
-  const inner = millCommand(p).replace(/"/g, '\\"');
-  return `schtasks /Create /TN "CGL Mill" /SC MINUTE /MO 30 /TR "cmd /c ${inner}" /F`;
+/**
+ * .1 C4: schtasks /Create cannot express SYSTEM/Highest + IgnoreNew — only the
+ * PowerShell ScheduledTasks cmdlets can. Render the cgl.ps1 -RegisterTask
+ * command, which registers "CGL Mill" as SYSTEM/Highest, every 30 minutes,
+ * IgnoreNew, and retires any leftover ForensicTriageParser task.
+ */
+export function millTaskCommand(_p: MillPaths): string {
+  // cgl.ps1 defaults -Config to ftp50.json next to itself; no extra args needed.
+  return "powershell -ExecutionPolicy Bypass -File cgl.ps1 -RegisterTask";
 }
 
 export function caseStorageKey(dbPath: string) {
