@@ -4,6 +4,7 @@ import { buildDigest } from "./digest";
 import { buildHostAsset } from "./inventory";
 import { parseEsxi, parseHistory, parseLinuxLogs } from "./linux-logs";
 import { idleStages, planStages } from "./plan";
+import { archiveStem } from "./paths";
 import { parseSynology } from "./synology";
 import type { DemoCase, FileNode, HayabusaHit, PipelineResult, StageId, StageStatus } from "./types";
 
@@ -35,6 +36,8 @@ export function runPipeline(cas: DemoCase): PipelineResult {
   const stages: Record<StageId, StageStatus> = idleStages();
   stages.extract = "success";
   stages.classify = "success";
+  // ponytail: .1 C1 — collection-name (archive stem) keys the output folders; host stays metadata
+  const collection = archiveStem(cas.archiveName);
 
   const syn = plan.synology_sqlite === "run" ? parseSynology(cas.tree, flags) : { conn: [], sys: [], flags };
   if (plan.synology_sqlite === "run") stages.synology_sqlite = "success";
@@ -81,6 +84,7 @@ export function runPipeline(cas: DemoCase): PipelineResult {
 
   const base = {
     kind,
+    collection,
     host,
     files,
     flags: syn.flags,

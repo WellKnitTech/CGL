@@ -152,6 +152,7 @@ export type FleetInventory = {
 
 export type ParsedArtifact = {
   id: string;
+  collection: string;
   host: string;
   path: string;
   outFile: string;
@@ -164,6 +165,8 @@ export type ParsedArtifact = {
 
 export type PipelineResult = {
   kind: CollectionKind;
+  /** .1 C1: on-disk key is the collection-name (stem), not the hostname */
+  collection: string;
   host: string;
   files: FileNode[];
   flags: QualityFlag[];

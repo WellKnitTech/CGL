@@ -12,7 +12,7 @@ The mill **runs on Windows lab VMs** (`py -3` / `cgl.cmd`). Collections can be L
 |---|---|
 | Collections | Incoming archives (`E:\data_ingest`) |
 | Extracted | Raw unpacked tree |
-| CSVOutput | Parsed output analysts review (`E:\Results\CSVOutput\<host>\*.csv`) |
+| CSVOutput | Parsed output analysts review (`E:\Results\CSVOutput\<collection-name>\*.csv`; folder key is the collection-name, not the hostname) |
 | Case DB | Shared SQLite + JSON sidecar (worklist, inventory, assignments) |
 
 ## Dev (Linux / macOS / Windows)

@@ -19,7 +19,7 @@ The mill **runs on Windows lab VMs** (`py -3`, `cgl.cmd`). Collections may be Li
 |---|---|
 | Collections (`source`) | Incoming archives |
 | Extracted (`unzip`) | Raw unpacked collection tree |
-| CSVOutput (`out`) | Parsed artifacts analysts review (`<host>\SYNOCONNDB.csv`, `linux_ir_signals.csv`, `shell_history.csv`, …) |
+| CSVOutput (`out`) | Parsed artifacts analysts review (`<collection-name>\SYNOCONNDB.csv`, `linux_ir_signals.csv`, `shell_history.csv`, …). Folder key is the collection-name (archive stem), not the hostname; hostname stays metadata. |
 | Case DB | Shared SQLite + JSON sidecar (worklist, inventory, assignments, lead) |
 
 Worklist links open **CSVOutput**, not Extracted.
