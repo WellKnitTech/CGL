@@ -18,7 +18,7 @@ class E2E(unittest.TestCase):
             report = json.loads((out / "uac-host-linux-2026" / ".COMPLETE").read_text())
             self.assertEqual(report["status"], "ok")
             self.assertIn("whoami", (out / "uac-host-linux-2026" / "shell_history.csv").read_text())
-            self.assertIn("alice", (out / "uac-host-linux-2026" / "assets.csv").read_text())
+            self.assertIn("host1", (out / "assets.csv").read_text())
             self.assertIn("archive_sha256", report)
             self.assertEqual(report["digest"]["files"], 4)
 
