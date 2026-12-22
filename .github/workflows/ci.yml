@@ -47,3 +47,6 @@ jobs:
 
       - name: Check Python mill syntax
         run: npm run test:py
+
+      - name: Run Python mill tests
+        run: python3 -m unittest discover -s public -p 'test_*.py' -v

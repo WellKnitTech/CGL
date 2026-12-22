@@ -11,3 +11,11 @@ __pycache__/
 *.case.json
 *.case.db
 dist/
+
+# agent/template noise
+.grok/
+artifacts/
+attachments/
+screenshots/
+.vercel/
+dist/

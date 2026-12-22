@@ -42,7 +42,13 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_compl
 from concurrent.futures.process import BrokenProcessPool
 import argparse
 
-SCRIPT_VERSION = "4.9"
+from ftp_win import tools as _tools
+from ftp_win.extract import safe_zip_extract
+
+try:
+    SCRIPT_VERSION = next(p.read_text().strip() for p in (Path(__file__).resolve().parent.parent / "VERSION", Path(__file__).with_name("VERSION")) if p.is_file())
+except (OSError, StopIteration):
+    SCRIPT_VERSION = "4.9"
 REQUIRED_PACKAGES = ["tqdm", "orjson", "ijson"]
 
 # Named constants
@@ -162,25 +168,9 @@ def count_results_json(folder: Path) -> int:
     return count
 
 def file_sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
+    return _tools.file_sha256(path)
 def verify_kroll_sha256(path: Path) -> bool:
-    """Return True if the file's SHA256 is in the set of known-good Kroll_Batch.reb versions."""
-    if not path.is_file():
-        return False
-    digest = file_sha256(path).lower()
-    allowed = {h.lower() for h in KNOWN_KROLL_BATCH_SHA256}
-    if digest not in allowed:
-        logging.error(
-            f"Kroll_Batch.reb SHA256 mismatch for {path}: got {digest}, "
-            f"expected one of {sorted(allowed)}"
-        )
-        return False
-    return True
+    return _tools.verify_kroll_sha256(path, KNOWN_KROLL_BATCH_SHA256)
 
 def read_stage_marker(marker_path: Path) -> dict | None:
     """Return marker JSON dict, {} for legacy empty/non-JSON file, or None if missing."""
@@ -342,19 +332,7 @@ def find_hayabusa_dir() -> Path | None:
     return Path(which).parent if which else None
 
 def get_hayabusa_version(exe_path: Path) -> str:
-    try:
-        result = subprocess.run(
-            [str(exe_path), "--version"],
-            capture_output=True, text=True, timeout=8
-        )
-        if result.returncode == 0 and result.stdout:
-            return result.stdout.strip().splitlines()[0]
-    except Exception:
-        pass
-    return "unknown"
-
-# =========================
-# KROLL BATCH - verified download / offline prefer
+    return _tools.get_hayabusa_version(exe_path)
 # =========================
 def ensure_kroll_batch(batch_path: Path, recmd_dir: Path | None = None, non_interactive: bool = False) -> Path:
     """Return a verified Kroll batch path, or the original path if unavailable (basic RECmd mode)."""
@@ -679,33 +657,10 @@ def setup_logging(log_root):
     return log_file
 
 def decode_subprocess_output(blob):
-    if blob is None:
-        return ""
-    if isinstance(blob, str):
-        return blob
-    return blob.decode("utf-8", errors="replace")
+    return _tools.decode_subprocess_output(blob)
 
 def run_command(cmd, description):
-    try:
-        result = subprocess.run(cmd, check=True, capture_output=True, text=False)
-        return True, decode_subprocess_output(result.stdout), decode_subprocess_output(result.stderr)
-    except subprocess.CalledProcessError as e:
-        stdout = decode_subprocess_output(e.stdout)
-        stderr = decode_subprocess_output(e.stderr)
-        logging.error(f"{description} failed with exit code {e.returncode}")
-        if VERBOSE:
-            if stdout.strip():
-                logging.error(f"{description} STDOUT: {stdout.strip()}")
-            if stderr.strip():
-                logging.error(f"{description} STDERR: {stderr.strip()}")
-        else:
-            snippet = (stderr or stdout).strip().replace("\n", " ")
-            if snippet:
-                logging.error(f"{description} STDERR (truncated): {snippet[:LOG_STDERR_TRUNCATE]}")
-        return False, stdout, stderr
-    except Exception as e:
-        logging.error(f"{description} failed: {e}")
-        return False, "", str(e)
+    return _tools.run_command(cmd, description, verbose=VERBOSE, truncate=LOG_STDERR_TRUNCATE)
 
 def run_7zip_extract(sz_exe, zip_path, out_path):
     cmd = [str(sz_exe), "x", str(zip_path), f"-o{str(out_path)}", "-y"]
@@ -1606,10 +1561,7 @@ def run_pipeline(args, config, config_path, script_dir, paths: dict):
                     extracted_ok = run_7zip_extract(sevenzip_exe, item, target_path)
                 if not extracted_ok:
                     try:
-                        import zipfile as _zf
-                        target_path.mkdir(parents=True, exist_ok=True)
-                        with _zf.ZipFile(item, "r") as zf:
-                            zf.extractall(target_path)
+                        safe_zip_extract(item, target_path)
                         extracted_ok = True
                         logging.info("Extracted with zipfile (7-Zip not used)")
                     except Exception as e:
@@ -2096,6 +2048,14 @@ def run_pipeline(args, config, config_path, script_dir, paths: dict):
     logging.info("=== Forensic Triage Parser Finished ===")
     print(f"[INFO] All done. Logs saved to: {log_root}")
     print("[INFO] Log file and completion markers provide an audit trail of processing.")
+    return {
+        "collections": collection_status,
+        "errors": run_errors,
+        "status": "failed" if run_errors else "ok",
+        "stages": {"recmd": recmd_count, "hayabusa": haya_count, "bulk_hayabusa": bulk_status},
+        "windows_collections": len(items_to_process),
+        "hayabusa_out": str(hayabusa_out) if hayabusa_out else None,
+    }
 
 
 def main():
@@ -2234,8 +2194,10 @@ def run_velo_windows(items: list[Path], config: dict, config_path: Path, script_
         cli.hayabusa = haya_ok
     if not getattr(cli, "bulk_hayabusa", False) and "do_bulk_hayabusa" not in config:
         cli.bulk_hayabusa = haya_ok
-    run_pipeline(cli, config, config_path, script_dir, paths)
-    return {"windows_collections": len(items), "hayabusa_out": str(paths.get("hayabusa_out"))}
+    summary = run_pipeline(cli, config, config_path, script_dir, paths) or {}
+    summary.setdefault("windows_collections", len(items))
+    summary.setdefault("hayabusa_out", str(paths.get("hayabusa_out")))
+    return summary
 
 
 if __name__ == "__main__":

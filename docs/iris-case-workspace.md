@@ -24,7 +24,7 @@ npm run dev -- --host 127.0.0.1
 
 Use the IRIS web/API origin, not a browser-side URL. Production URLs must use HTTPS. Plain HTTP is accepted only for localhost mock testing. Do not use `VITE_` variables, put the key in browser code, commit it, or store it in browser storage. The browser calls authenticated CGL server functions; only those functions read `CGL_IRIS_API_KEY` and send it as `Authorization: Bearer …`. The case ID is server-configured and is never accepted from a browser request.
 
-The app expects all three variables. With none set, the IRIS tab explains how to configure it; with partial or invalid configuration, it shows a setup error. One CGL app instance maps to one IRIS case. Use a separate configured workspace for another case.
+The app expects all three values. With none or only some set, IRIS is simply off and the IRIS tab explains how to configure it — nothing else in the workbench depends on IRIS. Invalid values only matter once all three are present; `getIrisConfigFromStore` never throws, so a bad IRIS config can never take the app down. One CGL app instance maps to one IRIS case. Use a separate configured workspace for another case.
 
 The prototype uses CGL's existing `authMiddleware` and same-site request checks. The shipped dev default has authentication disabled and a shared development identity; do not expose that development server to an untrusted network. For a shared deployment, enable and configure CGL authentication before enabling IRIS writes.
 

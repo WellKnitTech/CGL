@@ -1,0 +1,66 @@
+[
+  {
+    "name": "uac-linux-2026.zip",
+    "paths": [
+      "home/alice/.bash_history",
+      "uac.log"
+    ],
+    "tree": {
+      "uac.log": "os: linux\nhostname: h1\n"
+    },
+    "kind": "uac_linux"
+  },
+  {
+    "name": "uac-syn.zip",
+    "paths": [
+      "synolog/.synoconndb"
+    ],
+    "tree": {},
+    "kind": "uac_synology"
+  },
+  {
+    "name": "uac-esxi-1.zip",
+    "paths": [
+      "vmkernel.log"
+    ],
+    "tree": {},
+    "kind": "uac_esxi"
+  },
+  {
+    "name": "uac-darwin-1.zip",
+    "paths": [
+      "uac.log"
+    ],
+    "tree": {
+      "uac.log": "os: darwin\n"
+    },
+    "kind": "uac_macos"
+  },
+  {
+    "name": "uac-ns-1.zip",
+    "paths": [
+      "uac.log"
+    ],
+    "tree": {
+      "uac.log": "os: netscaler\n"
+    },
+    "kind": "uac_unix"
+  },
+  {
+    "name": "velo-1.zip",
+    "paths": [
+      "Results/events.json",
+      "collection.json"
+    ],
+    "tree": {},
+    "kind": "velo_windows"
+  },
+  {
+    "name": "random.zip",
+    "paths": [
+      "readme.txt"
+    ],
+    "tree": {},
+    "kind": "unknown"
+  }
+]

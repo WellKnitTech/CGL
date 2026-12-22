@@ -109,7 +109,7 @@ class FailureStatus(unittest.TestCase):
             args = ["ftp_5_0.py", "--source", str(source), "--unzip", str(unzip),
                     "--out", str(out), "--db", str(root / "case.db")]
             with patch.object(sys, "argv", args):
-                self.assertEqual(mill.main(), 0)
+                self.assertEqual(mill.main(), 1)
             bad = json.loads((out / "bad" / ".COMPLETE").read_text())
             self.assertEqual(bad["status"], "failed")
             self.assertEqual(bad["stage"], "extract")
@@ -121,6 +121,27 @@ class FailureStatus(unittest.TestCase):
             self.assertEqual(by_name["bad"], "failed")
             self.assertEqual(by_name["uac-good"], "ok")
 
+
+class HistoryMerge(unittest.TestCase):
+    def test_second_sweep_keeps_first_collection(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def sweep(name, hist):
+                src = root / name; src.mkdir()
+                make_uac_zip(src / f"{name}.zip", hist)
+                args = ["ftp_5_0.py", "--source", str(src), "--unzip", str(root/"extract"),
+                        "--out", str(root/"out"), "--db", str(root/"case.db")]
+                with patch.object(sys, "argv", args):
+                    self.assertEqual(mill.main(), 0)
+            sweep("one", "whoami\n"); sweep("two", "id\n")
+            idx = json.loads((root/"out"/"case_index.json").read_text())
+            self.assertEqual({r["collection"] for r in idx}, {"one", "two"})
+            self.assertEqual(len(idx), 2)
+            conn = sqlite3.connect(root/"case.db")
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM collections").fetchone()[0], 2)
+            self.assertGreater(conn.execute("SELECT COUNT(*) FROM fleet_users").fetchone()[0], 0)
+            conn.close()
 
 if __name__ == "__main__":
     unittest.main()

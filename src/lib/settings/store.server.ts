@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { PROVIDERS, type ProviderId, type SettingsPatch, type SettingsView } from "./types.ts";
+import type { SettingsPatch, SettingsView } from "./types.ts";
 
 /**
  * Server-only settings store.
@@ -11,25 +11,9 @@ import { PROVIDERS, type ProviderId, type SettingsPatch, type SettingsView } fro
  * reads `{ set: boolean }` only.
  */
 
-export type StoredProvider = { baseUrl: string; apiKey: string; enabled: boolean };
+export type StoredSettings = { iris: { baseUrl: string; caseId: string; apiKey: string } };
 
-export type StoredSettings = {
-  iris: { baseUrl: string; caseId: string; apiKey: string };
-  enrichment: { virustotalApiKey: string; mispUrl: string; mispAuthKey: string };
-  models: { providers: Record<ProviderId, StoredProvider> };
-};
-
-function emptyProviders(): Record<ProviderId, StoredProvider> {
-  const out = {} as Record<ProviderId, StoredProvider>;
-  for (const p of PROVIDERS) out[p.id] = { baseUrl: "", apiKey: "", enabled: false };
-  return out;
-}
-
-const EMPTY: StoredSettings = {
-  iris: { baseUrl: "", caseId: "", apiKey: "" },
-  enrichment: { virustotalApiKey: "", mispUrl: "", mispAuthKey: "" },
-  models: { providers: emptyProviders() },
-};
+const EMPTY: StoredSettings = { iris: { baseUrl: "", caseId: "", apiKey: "" } };
 
 export function settingsPath(env: Record<string, string | undefined> = process.env): string {
   const explicit = env.CGL_SETTINGS_PATH?.trim();
@@ -53,30 +37,7 @@ export function loadStoredSettings(env: Record<string, string | undefined> = pro
     throw new Error(`CGL settings file is not valid JSON: ${path}`);
   }
   const raw = (parsed ?? {}) as Record<string, Record<string, unknown>>;
-  const rawProviders = (raw.models?.providers ?? {}) as Record<string, Record<string, unknown>>;
-  const providers = emptyProviders();
-  for (const p of PROVIDERS) {
-    const stored = rawProviders[p.id];
-    if (!stored) continue;
-    providers[p.id] = {
-      baseUrl: str(stored.baseUrl),
-      apiKey: str(stored.apiKey),
-      enabled: stored.enabled === true,
-    };
-  }
-  return {
-    iris: {
-      baseUrl: str(raw.iris?.baseUrl),
-      caseId: str(raw.iris?.caseId),
-      apiKey: str(raw.iris?.apiKey),
-    },
-    enrichment: {
-      virustotalApiKey: str(raw.enrichment?.virustotalApiKey),
-      mispUrl: str(raw.enrichment?.mispUrl),
-      mispAuthKey: str(raw.enrichment?.mispAuthKey),
-    },
-    models: { providers },
-  };
+  return { iris: { baseUrl: str(raw.iris?.baseUrl), caseId: str(raw.iris?.caseId), apiKey: str(raw.iris?.apiKey) } };
 }
 
 /** https, or http only on loopback — the same rule IRIS config enforces. */
@@ -112,36 +73,11 @@ function patchField(current: string, next: string | null | undefined): string {
 }
 
 export function applyPatch(current: StoredSettings, patch: SettingsPatch): StoredSettings {
-  const providers = emptyProviders();
-  for (const { id, label, defaultBaseUrl } of PROVIDERS) {
-    const cur = current.models.providers[id] ?? { baseUrl: "", apiKey: "", enabled: false };
-    const next = patch.models?.providers?.[id];
-    const rawBase =
-      next?.baseUrl === undefined ? cur.baseUrl : next.baseUrl === null ? "" : next.baseUrl;
-    const baseUrl = assertSafeHttpUrl(rawBase, `${label} base URL`);
-    const enabled = next?.enabled === undefined ? cur.enabled : next.enabled === true;
-    if (enabled && !baseUrl && !defaultBaseUrl) {
-      throw new Error(`${label} is enabled but has no base URL.`);
-    }
-    providers[id] = {
-      baseUrl,
-      apiKey: patchField(cur.apiKey, next?.apiKey),
-      enabled,
-    };
-  }
-  return {
-    iris: {
-      baseUrl: assertSafeHttpUrl(patchField(current.iris.baseUrl, patch.iris?.baseUrl), "IRIS URL"),
-      caseId: assertCaseId(patchField(current.iris.caseId, patch.iris?.caseId)),
-      apiKey: patchField(current.iris.apiKey, patch.iris?.apiKey),
-    },
-    enrichment: {
-      virustotalApiKey: patchField(current.enrichment.virustotalApiKey, patch.enrichment?.virustotalApiKey),
-      mispUrl: assertSafeHttpUrl(patchField(current.enrichment.mispUrl, patch.enrichment?.mispUrl), "MISP URL"),
-      mispAuthKey: patchField(current.enrichment.mispAuthKey, patch.enrichment?.mispAuthKey),
-    },
-    models: { providers },
-  };
+  return { iris: {
+    baseUrl: assertSafeHttpUrl(patchField(current.iris.baseUrl, patch.iris?.baseUrl), "IRIS URL"),
+    caseId: assertCaseId(patchField(current.iris.caseId, patch.iris?.caseId)),
+    apiKey: patchField(current.iris.apiKey, patch.iris?.apiKey),
+  } };
 }
 
 export function saveStoredSettings(next: StoredSettings, env: Record<string, string | undefined> = process.env): void {
@@ -162,21 +98,7 @@ const secret = (value: string) => ({ set: Boolean(value) });
 
 /** Redacted view — safe to send to the browser. */
 export function toSettingsView(stored: StoredSettings, env: Record<string, string | undefined> = process.env): SettingsView {
-  const providers = {} as SettingsView["models"]["providers"];
-  for (const p of PROVIDERS) {
-    const cur = stored.models.providers[p.id] ?? { baseUrl: "", apiKey: "", enabled: false };
-    providers[p.id] = { baseUrl: cur.baseUrl, apiKey: secret(cur.apiKey), enabled: cur.enabled };
-  }
-  return {
-    iris: { baseUrl: stored.iris.baseUrl, caseId: stored.iris.caseId, apiKey: secret(stored.iris.apiKey) },
-    enrichment: {
-      virustotalApiKey: secret(stored.enrichment.virustotalApiKey),
-      mispUrl: stored.enrichment.mispUrl,
-      mispAuthKey: secret(stored.enrichment.mispAuthKey),
-    },
-    models: { providers },
-    storagePath: settingsPath(env),
-  };
+  return { iris: { baseUrl: stored.iris.baseUrl, caseId: stored.iris.caseId, apiKey: secret(stored.iris.apiKey) }, storagePath: settingsPath(env) };
 }
 
 export function getSettingsView(env: Record<string, string | undefined> = process.env): SettingsView {

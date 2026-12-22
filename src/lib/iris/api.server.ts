@@ -57,8 +57,7 @@ export function getIrisConfig(
   const baseUrl = stored?.baseUrl?.trim() || env.CGL_IRIS_BASE_URL?.trim();
   const rawCaseId = stored?.caseId?.trim() || env.CGL_IRIS_CASE_ID?.trim();
   const apiKey = stored?.apiKey?.trim() || env.CGL_IRIS_API_KEY?.trim();
-  if (!baseUrl && !rawCaseId && !apiKey) return null;
-  if (!baseUrl || !rawCaseId || !apiKey) throw new Error("IRIS setup is incomplete. Configure the server-side URL, case ID, and API key.");
+  if (!baseUrl || !rawCaseId || !apiKey) return null; // partial = integration off, not an error
 
   const caseId = Number(rawCaseId);
   if (!Number.isSafeInteger(caseId) || caseId < 1) throw new Error("IRIS case ID must be a positive integer.");
@@ -77,15 +76,18 @@ export function getIrisConfig(
 
 /** Settings store first, env fallback — what server functions should use. */
 export function getIrisConfigFromStore(env: Record<string, string | undefined> = process.env): IrisConfig | null {
-  const stored = storedIrisSettings(env);
-  return getIrisConfig(env, stored);
+  try {
+    return getIrisConfig(env, storedIrisSettings(env));
+  } catch {
+    return null; // IRIS is an integration: bad/missing config means "off", never a startup failure
+  }
 }
 
 export async function getCaseWorkspace(
   config: IrisConfig | null = getIrisConfigFromStore(),
   fetcher: typeof fetch = fetch,
 ): Promise<IrisWorkspaceState> {
-  if (!config) return { configured: false, caseId: null, message: "Set CGL_IRIS_BASE_URL, CGL_IRIS_CASE_ID, and CGL_IRIS_API_KEY on the server to connect one IRIS case." };
+  if (!config) return { configured: false, caseId: null, message: "IRIS is an optional integration. Configure all three values in Settings (or CGL_IRIS_BASE_URL / CGL_IRIS_CASE_ID / CGL_IRIS_API_KEY) to connect one case. The workbench works without it." };
 
   const [tasksData, evidencesData, iocsData, assetsData] = await Promise.all([
     request(config, ROUTES.task.list, "GET", undefined, fetcher),

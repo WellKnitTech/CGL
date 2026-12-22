@@ -14,6 +14,7 @@ the mill host is Windows.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import csv
 import json
 import logging
@@ -21,12 +22,16 @@ import os
 import re
 import shutil
 import sqlite3
+import sys
 import tarfile
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCRIPT_VERSION = "5.0.0"
+try:
+    SCRIPT_VERSION = next(p.read_text().strip() for p in (Path(__file__).resolve().parent.parent / "VERSION", Path(__file__).with_name("VERSION")) if p.is_file())
+except (OSError, StopIteration):
+    SCRIPT_VERSION = "5.0.0-dev"
 STAGE_MARKER = ".COMPLETE"
 LOCK_NAME = ".ftp.lock"
 
@@ -80,6 +85,25 @@ def plan_stages(kind: str) -> dict[str, str]:
         plan["linux_common"] = "run"
         plan["linux_logs"] = "run"
     return plan
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def tree_digest(root: Path) -> dict:
+    h = hashlib.sha256()
+    files = sorted((p for p in walk_all(root) if not p.is_symlink()), key=lambda p: p.relative_to(root).as_posix())
+    for p in files:
+        h.update(p.relative_to(root).as_posix().encode())
+        h.update(b"\x00")
+        h.update(sha256_file(p).encode())
+        h.update(b"\n")
+    return {"files": len(files), "sha256": h.hexdigest()}
 
 
 def utc_now() -> str:
@@ -183,8 +207,8 @@ def classify(extract: Path, archive_name: str = "") -> str:
     has_velo = any("/results/" in p and p.endswith(".json") for p in paths) or any(p.endswith("collection.json") for p in paths)
     has_syn = any("synolog" in p for p in paths) or any(p.split("/")[-1] in SYN_DB_BASENAMES for p in paths)
     has_esx = any(p.endswith(x) for p in paths for x in ("vmkernel.log", "hostd.log", "shell.log")) or "-esxi-" in name or os_line == "esxi"
-    has_mac = os_line in ("darwin", "macos", "osx") or uname_txt.startswith("darwin") or "-macos-" in name or any("/private/var/log" in p or "/library/logs" in p for p in paths)
-    has_unix = os_line in ("freebsd", "openbsd", "netbsd", "solaris", "sunos", "aix") or uname_txt.startswith(("freebsd", "openbsd", "netbsd", "sunos")) or any("/var/adm/" in p for p in paths)
+    has_mac = os_line in ("darwin", "macos", "osx") or uname_txt.startswith("darwin") or "-macos-" in name or "-darwin-" in name or any("/private/var/log" in p or "/library/logs" in p for p in paths)
+    has_unix = os_line in ("freebsd", "openbsd", "netbsd", "solaris", "sunos", "aix", "netscaler") or uname_txt.startswith(("freebsd", "openbsd", "netbsd", "sunos")) or any("/var/adm/" in p for p in paths)
     if has_uac or has_syn or (has_esx and not has_velo):
         if has_syn:
             return "uac_synology"
@@ -479,9 +503,13 @@ def validate_collection_keys(items: list[Path]) -> None:
 
 
 def failed_report(item: Path, exc: Exception) -> dict:
-    return {"collection": collection_stem(item), "status": "failed",
+    report = {"collection": collection_stem(item), "status": "failed",
             "error": type(exc).__name__, "host": collection_stem(item),
             "kind": "unknown", "users": [], "archive": item.name}
+    if item.is_file():
+        try: report["archive_sha256"] = sha256_file(item)
+        except OSError: pass
+    return report
 
 
 def write_marker(dest: Path, report: dict) -> None:
@@ -519,6 +547,7 @@ def process_one(item: Path, unzip_root: Path, out_root: Path, force_reprocess: b
     name = collection_stem(item)
     if item.is_symlink():
         raise ValueError("symlink collection is not supported")
+    archive_sha256 = sha256_file(item) if item.is_file() else None
     extract = safe_collection_dir(unzip_root, name)
     dest = safe_collection_dir(out_root, name)
     if item.is_file():
@@ -532,7 +561,8 @@ def process_one(item: Path, unzip_root: Path, out_root: Path, force_reprocess: b
             if not extract_archive(item, extract):
                 report = {"collection": name, "status": "failed", "stage": "extract",
                           "error": "extract_failed", "host": name,
-                          "kind": "unknown", "users": [], "archive": item.name}
+                          "kind": "unknown", "users": [], "archive": item.name,
+                          "archive_sha256": archive_sha256}
                 dest.mkdir(parents=True, exist_ok=True)
                 write_marker(dest, report)
                 return report
@@ -552,12 +582,13 @@ def process_one(item: Path, unzip_root: Path, out_root: Path, force_reprocess: b
     plan = plan_stages(kind)
     report: dict = {
         "script_version": SCRIPT_VERSION, "collection": name, "status": "ok",
-        "host": host, "kind": kind, "archive": item.name,
+        "host": host, "kind": kind, "archive": item.name, "archive_sha256": archive_sha256,
         "source": str(item), "extract": str(extract), "results": str(dest),
         "completed_at": utc_now(), "plan": plan, "users": [], "user_count": 0,
         "conn_rows": 0, "sys_rows": 0, "history_rows": 0, "esxi_hits": 0, "linux_hits": 0,
         "windows": None,
     }
+    report["digest"] = tree_digest(extract)
     extra: list[str] = []
     if kind == "velo_windows":
         report["windows"] = "queued"
@@ -674,6 +705,8 @@ def main() -> int:
     p.add_argument("--hayabusa", action="store_true")
     p.add_argument("--bulk-hayabusa", action="store_true")
     p.add_argument("--force-reprocess", action="store_true")
+    p.add_argument("--version", action="store_true", help="print version and exit")
+    p.add_argument("--doctor", action="store_true", help="check tools and exit")
     p.add_argument("--workers", type=int, default=None)
     p.add_argument("--verbose", "-v", action="store_true")
     p.add_argument("--7zip", dest="sevenzip", default=None, help="Path to 7z.exe")
@@ -682,7 +715,17 @@ def main() -> int:
     p.add_argument("--hayabusa-out", dest="hayabusa_out", default=None, help="Hayabusa output folder")
     p.add_argument("--kroll", dest="kroll_batch", default=None, help="Path to Kroll_Batch.reb")
     args = p.parse_args()
-    if not args.non_interactive and not args.setup:
+    if args.version:
+        print(SCRIPT_VERSION); return 0
+    if args.doctor:
+        checks = {"python>=3.11": sys.version_info >= (3, 11), "7zip": bool(shutil.which("7z") or shutil.which("7za"))}
+        if args.out:
+            try:
+                Path(args.out).mkdir(parents=True, exist_ok=True); checks["out_writable"] = True
+            except OSError: checks["out_writable"] = False
+        print(json.dumps({"version": SCRIPT_VERSION, "checks": checks}, indent=2))
+        return 0 if all(checks.values()) else 1
+    if not args.source or not args.out:
         args.non_interactive = True
     logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
     script_dir = Path(__file__).parent.resolve()
@@ -768,7 +811,22 @@ def main() -> int:
                     dest = safe_collection_dir(out, s["collection"])
                     dest.mkdir(parents=True, exist_ok=True)
                     write_marker(dest, s)
-        (out / "case_index.json").write_text(json.dumps(summaries, indent=2), encoding="utf-8")
+        index_path = out / "case_index.json"
+        try:
+            prior_index = json.loads(index_path.read_text(encoding="utf-8"))
+            if not isinstance(prior_index, list): prior_index = []
+        except (OSError, json.JSONDecodeError):
+            prior_index = []
+        merged = {r.get("collection"): r for r in prior_index if isinstance(r, dict) and r.get("collection")}
+        seen_now = set()
+        for s in summaries:
+            if s.get("collection"): seen_now.add(s["collection"])
+            merged[s.get("collection")] = s
+        for key, r in merged.items():
+            if key not in seen_now:
+                r = dict(r); r["stale"] = True; merged[key] = r
+        summaries = [merged[k] for k in merged]
+        index_path.write_text(json.dumps(summaries, indent=2), encoding="utf-8")
         fleet: dict[str, dict] = {}
         for s in summaries:
             for u in s.get("users") or []:
@@ -806,13 +864,17 @@ def main() -> int:
                     "INSERT OR REPLACE INTO collections(id,host,kind,archive,report_json,updated_at) VALUES(?,?,?,?,?,?)",
                     (row_id, s.get("host"), s.get("kind"), s.get("archive"), json.dumps(s), utc_now()),
                 )
+            for u in sorted(fleet.values(), key=lambda x: x["name"]):
+                conn.execute("INSERT OR REPLACE INTO fleet_users(name,hosts,sources,privileged) VALUES(?,?,?,?)",
+                             (u["name"], "; ".join(u["hosts"]), "; ".join(u["sources"]), 1 if u["privileged"] else 0))
             conn.commit()
         finally:
             conn.close()
+        failed = any(s.get("status") == "failed" for s in summaries)
         print(json.dumps({"version": SCRIPT_VERSION, "host_os": os.name, "collections": len(summaries),
-                          "windows": windows_report,
+                          "status": "failed" if failed else "ok", "windows": windows_report,
                           "paths": {"source": str(source), "unzip": str(unzip), "out": str(out), "db": str(db)}}, indent=2))
-        return 0
+        return 1 if failed else 0
     finally:
         if handler is not None:
             logging.getLogger().removeHandler(handler)
