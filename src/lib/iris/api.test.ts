@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
-import { createCaseObject, getCaseWorkspace, getIrisConfig, type IrisConfig } from "./api.server.ts";
+import { createCaseObject, getCaseWorkspace, getIrisConfig, getIrisConfigFromStore, type IrisConfig } from "./api.server.ts";
 
 const API_KEY = "synthetic-server-only-key";
 const config: IrisConfig = {
@@ -234,6 +234,14 @@ test("asset duplicate matching includes type as well as supplied identifying fie
       assert.equal(posted.length, 1);
     },
   );
+});
+
+test("partial IRIS config means the integration is off, not an error", async () => {
+  assert.equal(getIrisConfig({ CGL_IRIS_BASE_URL: "https://iris.example.test" }), null);
+  assert.equal(getIrisConfig({ CGL_IRIS_BASE_URL: "https://iris.example.test", CGL_IRIS_CASE_ID: "73" }), null);
+  assert.equal(getIrisConfigFromStore({ CGL_IRIS_BASE_URL: "http://192.0.2.10", CGL_IRIS_CASE_ID: "73", CGL_IRIS_API_KEY: API_KEY }), null);
+  const workspace = await getCaseWorkspace(getIrisConfigFromStore({ CGL_IRIS_BASE_URL: "https://iris.example.test" }));
+  assert.equal(workspace.configured, false);
 });
 
 test("configuration and HTTP failures never expose the server API key", async () => {

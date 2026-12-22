@@ -22,14 +22,15 @@ import os
 import re
 import shutil
 import sqlite3
+import sys
 import tarfile
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 try:
-    SCRIPT_VERSION = (Path(__file__).with_name("VERSION")).read_text().strip()
-except OSError:
+    SCRIPT_VERSION = next(p.read_text().strip() for p in (Path(__file__).resolve().parent.parent / "VERSION", Path(__file__).with_name("VERSION")) if p.is_file())
+except (OSError, StopIteration):
     SCRIPT_VERSION = "5.0.0-dev"
 STAGE_MARKER = ".COMPLETE"
 LOCK_NAME = ".ftp.lock"
