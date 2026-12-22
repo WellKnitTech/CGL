@@ -795,7 +795,22 @@ def main() -> int:
                     dest = safe_collection_dir(out, s["collection"])
                     dest.mkdir(parents=True, exist_ok=True)
                     write_marker(dest, s)
-        (out / "case_index.json").write_text(json.dumps(summaries, indent=2), encoding="utf-8")
+        index_path = out / "case_index.json"
+        try:
+            prior_index = json.loads(index_path.read_text(encoding="utf-8"))
+            if not isinstance(prior_index, list): prior_index = []
+        except (OSError, json.JSONDecodeError):
+            prior_index = []
+        merged = {r.get("collection"): r for r in prior_index if isinstance(r, dict) and r.get("collection")}
+        seen_now = set()
+        for s in summaries:
+            if s.get("collection"): seen_now.add(s["collection"])
+            merged[s.get("collection")] = s
+        for key, r in merged.items():
+            if key not in seen_now:
+                r = dict(r); r["stale"] = True; merged[key] = r
+        summaries = [merged[k] for k in merged]
+        index_path.write_text(json.dumps(summaries, indent=2), encoding="utf-8")
         fleet: dict[str, dict] = {}
         for s in summaries:
             for u in s.get("users") or []:
@@ -833,6 +848,9 @@ def main() -> int:
                     "INSERT OR REPLACE INTO collections(id,host,kind,archive,report_json,updated_at) VALUES(?,?,?,?,?,?)",
                     (row_id, s.get("host"), s.get("kind"), s.get("archive"), json.dumps(s), utc_now()),
                 )
+            for u in sorted(fleet.values(), key=lambda x: x["name"]):
+                conn.execute("INSERT OR REPLACE INTO fleet_users(name,hosts,sources,privileged) VALUES(?,?,?,?)",
+                             (u["name"], "; ".join(u["hosts"]), "; ".join(u["sources"]), 1 if u["privileged"] else 0))
             conn.commit()
         finally:
             conn.close()
