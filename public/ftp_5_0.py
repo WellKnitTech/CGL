@@ -27,7 +27,10 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCRIPT_VERSION = "5.0.0"
+try:
+    SCRIPT_VERSION = (Path(__file__).with_name("VERSION")).read_text().strip()
+except OSError:
+    SCRIPT_VERSION = "5.0.0-dev"
 STAGE_MARKER = ".COMPLETE"
 LOCK_NAME = ".ftp.lock"
 
@@ -701,6 +704,8 @@ def main() -> int:
     p.add_argument("--hayabusa", action="store_true")
     p.add_argument("--bulk-hayabusa", action="store_true")
     p.add_argument("--force-reprocess", action="store_true")
+    p.add_argument("--version", action="store_true", help="print version and exit")
+    p.add_argument("--doctor", action="store_true", help="check tools and exit")
     p.add_argument("--workers", type=int, default=None)
     p.add_argument("--verbose", "-v", action="store_true")
     p.add_argument("--7zip", dest="sevenzip", default=None, help="Path to 7z.exe")
@@ -709,7 +714,17 @@ def main() -> int:
     p.add_argument("--hayabusa-out", dest="hayabusa_out", default=None, help="Hayabusa output folder")
     p.add_argument("--kroll", dest="kroll_batch", default=None, help="Path to Kroll_Batch.reb")
     args = p.parse_args()
-    if not args.non_interactive and not args.setup:
+    if args.version:
+        print(SCRIPT_VERSION); return 0
+    if args.doctor:
+        checks = {"python>=3.11": sys.version_info >= (3, 11), "7zip": bool(shutil.which("7z") or shutil.which("7za"))}
+        if args.out:
+            try:
+                Path(args.out).mkdir(parents=True, exist_ok=True); checks["out_writable"] = True
+            except OSError: checks["out_writable"] = False
+        print(json.dumps({"version": SCRIPT_VERSION, "checks": checks}, indent=2))
+        return 0 if all(checks.values()) else 1
+    if not args.source or not args.out:
         args.non_interactive = True
     logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
     script_dir = Path(__file__).parent.resolve()

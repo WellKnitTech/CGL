@@ -45,7 +45,13 @@ import argparse
 from ftp_win import tools as _tools
 from ftp_win.extract import safe_zip_extract
 
-SCRIPT_VERSION = "4.9"
+try:
+    SCRIPT_VERSION = (Path(__file__).with_name("VERSION")).read_text().strip()
+except OSError:
+    try:
+    SCRIPT_VERSION = (Path(__file__).with_name("VERSION")).read_text().strip()
+except OSError:
+    SCRIPT_VERSION = "4.9"
 REQUIRED_PACKAGES = ["tqdm", "orjson", "ijson"]
 
 # Named constants
