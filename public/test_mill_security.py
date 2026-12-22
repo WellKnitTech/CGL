@@ -105,6 +105,18 @@ class MillSecurity(unittest.TestCase):
             self.assertEqual(marker["status"], "failed")
             self.assertEqual(marker["windows_stages"]["recmd"], "failed")
 
+    def test_archive_sha256_and_digest(self):
+        import hashlib as _h
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with zipfile.ZipFile(root / "case.zip", "w") as z:
+                z.writestr("home/alice/.bash_history", "id\n")
+                z.writestr("uac.log", "os: linux\nhostname: h1\n")
+            report = mill.process_one(root / "case.zip", root / "extract", root / "out")
+            self.assertEqual(report["archive_sha256"], _h.sha256((root / "case.zip").read_bytes()).hexdigest())
+            self.assertEqual(report["digest"]["files"], 2)
+            self.assertEqual(len(report["digest"]["sha256"]), 64)
+
     def test_report_does_not_embed_exception_path(self):
         report = mill.failed_report(Path("case.zip"), OSError("private absolute path"))
         self.assertNotIn("private absolute path", json.dumps(report))

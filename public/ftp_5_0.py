@@ -14,6 +14,7 @@ the mill host is Windows.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import csv
 import json
 import logging
@@ -80,6 +81,25 @@ def plan_stages(kind: str) -> dict[str, str]:
         plan["linux_common"] = "run"
         plan["linux_logs"] = "run"
     return plan
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def tree_digest(root: Path) -> dict:
+    h = hashlib.sha256()
+    files = sorted((p for p in walk_all(root) if not p.is_symlink()), key=lambda p: p.relative_to(root).as_posix())
+    for p in files:
+        h.update(p.relative_to(root).as_posix().encode())
+        h.update(b"\x00")
+        h.update(sha256_file(p).encode())
+        h.update(b"\n")
+    return {"files": len(files), "sha256": h.hexdigest()}
 
 
 def utc_now() -> str:
@@ -479,9 +499,13 @@ def validate_collection_keys(items: list[Path]) -> None:
 
 
 def failed_report(item: Path, exc: Exception) -> dict:
-    return {"collection": collection_stem(item), "status": "failed",
+    report = {"collection": collection_stem(item), "status": "failed",
             "error": type(exc).__name__, "host": collection_stem(item),
             "kind": "unknown", "users": [], "archive": item.name}
+    if item.is_file():
+        try: report["archive_sha256"] = sha256_file(item)
+        except OSError: pass
+    return report
 
 
 def write_marker(dest: Path, report: dict) -> None:
@@ -519,6 +543,7 @@ def process_one(item: Path, unzip_root: Path, out_root: Path, force_reprocess: b
     name = collection_stem(item)
     if item.is_symlink():
         raise ValueError("symlink collection is not supported")
+    archive_sha256 = sha256_file(item) if item.is_file() else None
     extract = safe_collection_dir(unzip_root, name)
     dest = safe_collection_dir(out_root, name)
     if item.is_file():
@@ -532,7 +557,8 @@ def process_one(item: Path, unzip_root: Path, out_root: Path, force_reprocess: b
             if not extract_archive(item, extract):
                 report = {"collection": name, "status": "failed", "stage": "extract",
                           "error": "extract_failed", "host": name,
-                          "kind": "unknown", "users": [], "archive": item.name}
+                          "kind": "unknown", "users": [], "archive": item.name,
+                          "archive_sha256": archive_sha256}
                 dest.mkdir(parents=True, exist_ok=True)
                 write_marker(dest, report)
                 return report
@@ -552,12 +578,13 @@ def process_one(item: Path, unzip_root: Path, out_root: Path, force_reprocess: b
     plan = plan_stages(kind)
     report: dict = {
         "script_version": SCRIPT_VERSION, "collection": name, "status": "ok",
-        "host": host, "kind": kind, "archive": item.name,
+        "host": host, "kind": kind, "archive": item.name, "archive_sha256": archive_sha256,
         "source": str(item), "extract": str(extract), "results": str(dest),
         "completed_at": utc_now(), "plan": plan, "users": [], "user_count": 0,
         "conn_rows": 0, "sys_rows": 0, "history_rows": 0, "esxi_hits": 0, "linux_hits": 0,
         "windows": None,
     }
+    report["digest"] = tree_digest(extract)
     extra: list[str] = []
     if kind == "velo_windows":
         report["windows"] = "queued"
