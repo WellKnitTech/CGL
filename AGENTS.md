@@ -76,3 +76,5 @@ py -3 ftp_5_0.py --source E:\data_ingest --unzip E:\Results\Extracted --out E:\R
 - `npx tsx --test src/lib/ftp/pipeline.test.ts` passes
 - `python3 -m py_compile public/ftp_5_0.py` if you edited the mill
 - No secrets, no case data, no `node_modules`, no `.vercel/output`
+
+Python `public/ftp_5_0.py` is the runtime spec; `src/lib/ftp/` mirrors it. `fixtures/classify-cases.json` is the contract; both suites must pass.
