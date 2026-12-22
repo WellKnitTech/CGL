@@ -19,12 +19,6 @@ function treeFiles(tree: Record<string, string>): FileNode[] {
   }));
 }
 
-const DEMO_HAYA: HayabusaHit[] = [
-  { rule: "Suspicious Scheduled Task Created", level: "high", count: 2, technique: "T1053.005" },
-  { rule: "PowerShell Encoded Command", level: "med", count: 4, technique: "T1059.001" },
-  { rule: "Logon from New Country", level: "info", count: 1, technique: "T1078" },
-];
-
 export function peekKind(cas: DemoCase) {
   return classifyCollection(treeFiles(cas.tree), cas.archiveName, cas.tree).kind;
 }
@@ -54,13 +48,15 @@ export function runPipeline(cas: DemoCase): PipelineResult {
 
   const jsonCsvFiles =
     plan.json_csv === "run"
-      ? files.filter((f) => f.path.toLowerCase().endsWith(".json") && f.path.toLowerCase().includes("result")).length || 1
+      ? files.filter((f) => f.path.toLowerCase().endsWith(".json") && f.path.toLowerCase().includes("result")).length
       : 0;
-  stages.json_csv = plan.json_csv === "run" ? "success" : "skipped";
+  stages.json_csv = plan.json_csv === "run" ? (jsonCsvFiles ? "success" : "failed") : "skipped";
   const recmdNote = plan.recmd === "run" ? "Kroll_Batch auto-selected (unattended)." : "";
+  const hayabusa = plan.hayabusa === "run" && jsonCsvFiles
+    ? [{ rule: "Hayabusa findings (demo: one per Results/*.json file)", level: "info", count: jsonCsvFiles, technique: "" }]
+    : [];
+  stages.hayabusa = plan.hayabusa === "run" ? (jsonCsvFiles ? "success" : "failed") : "skipped";
   stages.recmd = plan.recmd === "run" ? "success" : "skipped";
-  const hayabusa = plan.hayabusa === "run" ? DEMO_HAYA : [];
-  stages.hayabusa = plan.hayabusa === "run" ? "success" : "skipped";
   stages.digest = "success";
 
   const extra = [
