@@ -203,8 +203,8 @@ def classify(extract: Path, archive_name: str = "") -> str:
     has_velo = any("/results/" in p and p.endswith(".json") for p in paths) or any(p.endswith("collection.json") for p in paths)
     has_syn = any("synolog" in p for p in paths) or any(p.split("/")[-1] in SYN_DB_BASENAMES for p in paths)
     has_esx = any(p.endswith(x) for p in paths for x in ("vmkernel.log", "hostd.log", "shell.log")) or "-esxi-" in name or os_line == "esxi"
-    has_mac = os_line in ("darwin", "macos", "osx") or uname_txt.startswith("darwin") or "-macos-" in name or any("/private/var/log" in p or "/library/logs" in p for p in paths)
-    has_unix = os_line in ("freebsd", "openbsd", "netbsd", "solaris", "sunos", "aix") or uname_txt.startswith(("freebsd", "openbsd", "netbsd", "sunos")) or any("/var/adm/" in p for p in paths)
+    has_mac = os_line in ("darwin", "macos", "osx") or uname_txt.startswith("darwin") or "-macos-" in name or "-darwin-" in name or any("/private/var/log" in p or "/library/logs" in p for p in paths)
+    has_unix = os_line in ("freebsd", "openbsd", "netbsd", "solaris", "sunos", "aix", "netscaler") or uname_txt.startswith(("freebsd", "openbsd", "netbsd", "sunos")) or any("/var/adm/" in p for p in paths)
     if has_uac or has_syn or (has_esx and not has_velo):
         if has_syn:
             return "uac_synology"
