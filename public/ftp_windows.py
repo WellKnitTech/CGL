@@ -2096,6 +2096,14 @@ def run_pipeline(args, config, config_path, script_dir, paths: dict):
     logging.info("=== Forensic Triage Parser Finished ===")
     print(f"[INFO] All done. Logs saved to: {log_root}")
     print("[INFO] Log file and completion markers provide an audit trail of processing.")
+    return {
+        "collections": collection_status,
+        "errors": run_errors,
+        "status": "failed" if run_errors else "ok",
+        "stages": {"recmd": recmd_count, "hayabusa": haya_count, "bulk_hayabusa": bulk_status},
+        "windows_collections": len(items_to_process),
+        "hayabusa_out": str(hayabusa_out) if hayabusa_out else None,
+    }
 
 
 def main():
@@ -2234,8 +2242,10 @@ def run_velo_windows(items: list[Path], config: dict, config_path: Path, script_
         cli.hayabusa = haya_ok
     if not getattr(cli, "bulk_hayabusa", False) and "do_bulk_hayabusa" not in config:
         cli.bulk_hayabusa = haya_ok
-    run_pipeline(cli, config, config_path, script_dir, paths)
-    return {"windows_collections": len(items), "hayabusa_out": str(paths.get("hayabusa_out"))}
+    summary = run_pipeline(cli, config, config_path, script_dir, paths) or {}
+    summary.setdefault("windows_collections", len(items))
+    summary.setdefault("hayabusa_out", str(paths.get("hayabusa_out")))
+    return summary
 
 
 if __name__ == "__main__":
