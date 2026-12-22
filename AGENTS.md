@@ -78,3 +78,5 @@ py -3 ftp_5_0.py --source E:\data_ingest --unzip E:\Results\Extracted --out E:\R
 - No secrets, no case data, no `node_modules`, no `.vercel/output`
 
 Python `public/ftp_5_0.py` is the runtime spec; `src/lib/ftp/` mirrors it. `fixtures/classify-cases.json` is the contract; both suites must pass.
+
+Brand-asset pass: while the pass keeps `/workspace/.grok/og-pending` fresh, brand checks stay silent; the marker goes stale after 10 minutes.
