@@ -18,7 +18,7 @@ class WindowsContract(unittest.TestCase):
         with patch.object(win, "run_pipeline", return_value=fake), \
              patch.object(win, "load_paths_from_config", return_value={"source_root": Path("/s"), "unzip_root": Path("/u"),
                      "output_root": Path("/o"), "hayabusa_out": Path("/h")}):
-            result = win.run_velo_windows([Path("/s/host1.zip")], {}, Path("cfg.json"), Path("."), SimpleNamespace())
+            result = win.run_velo_windows([Path("/s/host1.zip")], {}, Path("cfg.json"), Path("."), SimpleNamespace(source=None, unzip=None, out=None))
         self.assertEqual(result["collections"], fake["collections"])
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["windows_collections"], 1)

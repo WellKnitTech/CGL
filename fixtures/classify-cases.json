@@ -6,7 +6,7 @@
       "uac.log"
     ],
     "tree": {
-      "uac.log": "os: linux\\nhostname: h1\\n"
+      "uac.log": "os: linux\nhostname: h1\n"
     },
     "kind": "uac_linux"
   },
@@ -32,7 +32,7 @@
       "uac.log"
     ],
     "tree": {
-      "uac.log": "os: darwin\\n"
+      "uac.log": "os: darwin\n"
     },
     "kind": "uac_macos"
   },
@@ -42,7 +42,7 @@
       "uac.log"
     ],
     "tree": {
-      "uac.log": "os: netscaler\\n"
+      "uac.log": "os: netscaler\n"
     },
     "kind": "uac_unix"
   },

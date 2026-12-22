@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { classifyCollection } from "./classify.ts";
 import { planStages } from "./plan.ts";
 
-const cases = JSON.parse(readFileSync(new URL("../../fixtures/classify-cases.json", import.meta.url), "utf8")) as {
+const cases = JSON.parse(readFileSync(new URL("../../../fixtures/classify-cases.json", import.meta.url), "utf8")) as {
   name: string; paths: string[]; tree: Record<string, string>; kind: string;
 }[];
 

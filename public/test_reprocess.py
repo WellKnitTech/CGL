@@ -109,7 +109,7 @@ class FailureStatus(unittest.TestCase):
             args = ["ftp_5_0.py", "--source", str(source), "--unzip", str(unzip),
                     "--out", str(out), "--db", str(root / "case.db")]
             with patch.object(sys, "argv", args):
-                self.assertEqual(mill.main(), 0)
+                self.assertEqual(mill.main(), 1)
             bad = json.loads((out / "bad" / ".COMPLETE").read_text())
             self.assertEqual(bad["status"], "failed")
             self.assertEqual(bad["stage"], "extract")
