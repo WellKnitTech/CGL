@@ -100,7 +100,7 @@ class MillSecurity(unittest.TestCase):
             fake = SimpleNamespace(run_velo_windows=lambda *a: {"collections": {"sample": {"recmd": "failed"}},
                                                                 "errors": [{"collection": "sample", "stage": "recmd"}]})
             with patch("sys.argv", args), patch.object(mill, "load_windows", return_value=fake):
-                self.assertEqual(mill.main(), 0)
+                self.assertEqual(mill.main(), 1)
             marker = json.loads((root / "out" / "sample" / ".COMPLETE").read_text())
             self.assertEqual(marker["status"], "failed")
             self.assertEqual(marker["windows_stages"]["recmd"], "failed")

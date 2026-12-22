@@ -809,10 +809,11 @@ def main() -> int:
             conn.commit()
         finally:
             conn.close()
+        failed = any(s.get("status") == "failed" for s in summaries)
         print(json.dumps({"version": SCRIPT_VERSION, "host_os": os.name, "collections": len(summaries),
-                          "windows": windows_report,
+                          "status": "failed" if failed else "ok", "windows": windows_report,
                           "paths": {"source": str(source), "unzip": str(unzip), "out": str(out), "db": str(db)}}, indent=2))
-        return 0
+        return 1 if failed else 0
     finally:
         if handler is not None:
             logging.getLogger().removeHandler(handler)
