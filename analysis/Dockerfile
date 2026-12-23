@@ -1,0 +1,48 @@
+# CGL Linux analysis container — disk/memory image stages run here.
+# Debian trixie, pinned. bulk_extractor and volatility3 are not shipped in
+# Debian trixie main, so bulk_extractor builds from the pinned upstream
+# release and volatility3 installs from the pinned PyPI release.
+# Build:  docker build -t cgl-analysis analysis/
+# Check:  docker run --rm cgl-analysis python3 /opt/cgl/ftp_linux.py --doctor
+FROM debian:trixie
+
+ENV DEBIAN_FRONTEND=noninteractive PIP_BREAK_SYSTEM_PACKAGES=1
+
+# Apt-pinned forensic packages (versions from trixie Packages index).
+# Build deps for bulk_extractor are installed, used, then removed below;
+# runtime libs (libewf/libafflib/libfuzzy/libpq) stay.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates curl git python3 python3-pip \
+      sleuthkit=4.12.1+dfsg-3 \
+      ewf-tools=20140816-1+b1 \
+      afflib-tools=3.7.21-1 \
+      qemu-utils=1:10.0.13+ds-0+deb13u1 \
+      plaso=20241006-3 \
+      build-essential pkg-config autoconf automake libtool \
+      libewf-dev libafflib-dev libfuzzy-dev libpq-dev zlib1g-dev \
+ && rm -rf /var/lib/apt/lists/*
+
+# bulk_extractor v2.1.0 (pinned upstream release; no Debian package).
+RUN git clone --depth 1 --branch v2.1.0 \
+      https://github.com/simsong/bulk_extractor.git /tmp/bulk_extractor \
+ && cd /tmp/bulk_extractor \
+ && ./configure --disable-shared --without-postgres --without-afflib \
+ && make -j"$(nproc)" \
+ && make install \
+ && strip /usr/local/bin/bulk_extractor \
+ && apt-get purge -y --auto-remove build-essential pkg-config autoconf \
+      automake libtool libewf-dev libafflib-dev libfuzzy-dev libpq-dev \
+      zlib1g-dev git curl \
+ && rm -rf /tmp/bulk_extractor /var/lib/apt/lists/*
+
+# volatility3 pinned from PyPI (no Debian package).
+RUN pip3 install --no-cache-dir "volatility3==2.28.2"
+
+COPY public/ftp_linux.py /opt/cgl/ftp_linux.py
+
+# Smoke check at build time: every doctor tool must be present.
+RUN python3 /opt/cgl/ftp_linux.py --doctor
+
+WORKDIR /work
+CMD ["python3", "/opt/cgl/ftp_linux.py", "--doctor"]

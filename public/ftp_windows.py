@@ -43,6 +43,7 @@ from concurrent.futures.process import BrokenProcessPool
 import argparse
 
 from ftp_win import tools as _tools
+from ftp_win import ez as _ez
 from ftp_win.extract import safe_zip_extract
 
 try:
@@ -165,6 +166,8 @@ def count_results_json(folder: Path) -> int:
             continue
         for _ in results_dir.rglob("*.json"):
             count += 1
+        for _ in results_dir.rglob("*.jsonl"):
+            count += 1
     return count
 
 def file_sha256(path: Path) -> str:
@@ -238,6 +241,7 @@ def ensure_collection_status(collection_status: dict, name: str) -> dict:
             "csv": None,
             "recmd": None,
             "hayabusa": None,
+            "ez": None,
         }
     return collection_status[name]
 
@@ -662,6 +666,29 @@ def decode_subprocess_output(blob):
 def run_command(cmd, description):
     return _tools.run_command(cmd, description, verbose=VERBOSE, truncate=LOG_STDERR_TRUNCATE)
 
+def find_velociraptor():
+    """Locate a velociraptor exe (for .vrz offline unzip); None if absent."""
+    found = shutil.which("velociraptor") or shutil.which("velociraptor.exe")
+    if found:
+        return Path(found)
+    for candidate in (Path(r"C:\velociraptor\velociraptor.exe"), Path(r"C:\tools\velociraptor.exe")):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def run_velociraptor_unzip(exe_path, src_path, out_path):
+    """`velociraptor unzip <file> --dump_dir <out>` — remaps container paths.
+    Returns True only on rc 0 with a non-empty output dir."""
+    out_path = Path(out_path)
+    out_path.mkdir(parents=True, exist_ok=True)
+    ok, _, _ = run_command(
+        [str(exe_path), "unzip", str(src_path), "--dump_dir", str(out_path)],
+        f"velociraptor unzip [{Path(src_path).name}]",
+    )
+    return bool(ok) and any(out_path.iterdir())
+
+
 def run_7zip_extract(sz_exe, zip_path, out_path):
     cmd = [str(sz_exe), "x", str(zip_path), f"-o{str(out_path)}", "-y"]
     ok, _, _ = run_command(cmd, f"7-Zip extract [{zip_path.name}]")
@@ -808,6 +835,218 @@ def run_recmd_cmd(exe_path, target_path, output_dir, batch_file: Path | None = N
             logging.warning(f"Kroll_Batch.reb not found at {batch_file} — running RECmd in basic mode.")
     ok, _, _ = run_command(cmd, f"RECmd [{Path(target_path).name}]")
     return ok, used_batch
+
+def _ez_find_artifacts(tool, folder: Path) -> list[Path]:
+    """All files under ``folder`` matching ``tool``'s artifact globs, sorted."""
+    try:
+        files = sorted((p for p in folder.rglob("*") if p.is_file()), key=lambda p: str(p).lower())
+    except OSError:
+        return []
+    return [p for p in files if _ez.artifact_matches(tool, p.name)]
+
+def _ez_run_once(runner, exe: Path, tool, input_path: Path, staging: Path, **extra) -> Path | None:
+    """Run one EZ invocation; return the produced CSV (canonical first), or None."""
+    staging.mkdir(parents=True, exist_ok=True)
+    argv = _ez.build_argv(tool, input_path, staging, **extra)
+    result = runner([str(exe), *argv], f"{tool.name} [{input_path.name}]")
+    ok = result if isinstance(result, bool) else bool(result and result[0])
+    if not ok:
+        return None
+    canonical = staging / tool.output_name
+    if canonical.is_file() and canonical.stat().st_size > 0:
+        return canonical
+    csvs = sorted((p for p in staging.rglob("*.csv") if p.is_file() and p.stat().st_size > 0),
+                  key=lambda p: str(p).lower())
+    return csvs[0] if csvs else None
+
+def run_synology_ez_enrichment(folder, output_root, config=None, *, ez_dir=None,
+                               runner=None, force_reprocess=False) -> dict:
+    """DB Browser enrichment for .SYN*DB files in one extracted collection.
+
+    Enrichment only: outputs are ``CSVOutput/<collection>/<label>_ez_<table>.csv``
+    (distinct from the Python dump's ``<label>_<table>.csv``) with a per-DB
+    ``DB Browser-<label>.COMPLETE`` marker; the tool's originals stay under
+    ``<extract>/_ez/DB Browser/<label>/``. Synology UAC collections are not
+    routed here -- they stay on the Python dump in ftp_5_0.py. Success sets
+    the ``synology_ez_enrichment`` flag; a missing DB Browser exe sets
+    ``DB Browser_missing`` and nothing is written. Returns
+    ``{"collection", "status", "dbs": {label: result}, "flags": [...]}``.
+    """
+    folder = Path(folder)
+    output_root = Path(output_root)
+    config = config or {}
+    if runner is None:
+        runner = run_command
+    if ez_dir is None:
+        ez_dir = config.get("ez_tools_dir") or config.get("ez_dir")
+    tool = _ez.get_ez_tool("DB Browser")
+    collection = folder.name
+    out_dir = output_root / collection
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dbs = _ez.synology_dbs(folder)
+    results: dict[str, dict] = {}
+    flags: list[str] = []
+    if not dbs:
+        return {"collection": collection, "status": "skipped", "dbs": {}, "flags": []}
+    exe = _ez.find_ez_tool(tool, ez_dir=ez_dir)
+    if not exe:
+        for db in dbs:
+            results[_ez.synology_label(db.name)] = {
+                "status": "skipped", "output": None,
+                "marker": str(out_dir / f"DB Browser-{_ez.synology_label(db.name)}.COMPLETE"),
+                "message": "exe not found"}
+        flags.append("DB Browser_missing")
+        return {"collection": collection, "status": "skipped", "dbs": results, "flags": flags}
+    any_success = False
+    for db in dbs:
+        label = _ez.synology_label(db.name)
+        marker = out_dir / f"DB Browser-{label}.COMPLETE"
+        entry = {"status": "skipped", "output": None, "marker": str(marker), "message": ""}
+        if force_reprocess:
+            clear_stage_complete(marker)
+        staging = folder / "_ez" / tool.name / label
+        expected = sorted(out_dir.glob(f"{label}_ez_*.csv"))
+        if (not force_reprocess and has_stage_complete(marker)
+                and expected and all(p.stat().st_size > 0 for p in expected)):
+            entry.update(status="skipped", message="already complete",
+                         output=str(out_dir / expected[0].name) if expected else None)
+            results[label] = entry
+            any_success = True  # prior run already enriched; flag stays truthful
+            continue
+        staging.mkdir(parents=True, exist_ok=True)
+        script = _ez.build_synology_sql_script(db, staging, label)
+        if script is None:
+            entry["message"] = "no readable user tables"
+            results[label] = entry
+            continue
+        script_path = staging / f"{label}.sql"
+        script_path.write_text(script, encoding="utf-8")
+        argv = _ez.build_argv(tool, db, staging, sql=script_path)
+        result = runner([str(exe), *argv], f"{tool.name} [{db.name}]")
+        ok = result if isinstance(result, bool) else bool(result and result[0])
+        produced = sorted((p for p in staging.glob("*.csv") if p.is_file() and p.stat().st_size > 0),
+                          key=lambda p: str(p).lower()) if ok else []
+        if not produced:
+            entry.update(status="failed", message="tool failed or produced no CSV")
+            results[label] = entry
+            continue
+        try:
+            for p in produced:
+                shutil.copyfile(p, out_dir / p.name)
+        except OSError as exc:
+            entry.update(status="failed", message=f"canonical copy failed: {exc}")
+            results[label] = entry
+            continue
+        mark_stage_complete(marker, {"stage": f"ez:{tool.name}:synology", "tool": tool.name,
+                                     "exe": str(exe), "db": db.name, "label": label,
+                                     "output": [p.name for p in produced]})
+        entry.update(status="success", output=str(out_dir / produced[0].name),
+                     message="completed")
+        any_success = True
+        results[label] = entry
+    if any_success:
+        flags.append("synology_ez_enrichment")
+    statuses = {r["status"] for r in results.values()}
+    status = "success" if "success" in statuses else (
+        "failed" if "failed" in statuses else "skipped")
+    return {"collection": collection, "status": status, "dbs": results, "flags": flags}
+
+
+def run_ez_tools(folder, output_root, config=None, *, ez_dir=None, tools=None,
+                 runner=None, force_reprocess=False) -> dict:
+    """Run EZ Tools for one extracted collection, before Hayabusa.
+
+    Output: canonical ``CSVOutput/<collection>/<tool>.csv`` plus a per-tool
+    ``<tool>.COMPLETE`` marker in the same folder. The tool's original CSV
+    stays in ``<extract>/<collection>/_ez/<tool>/``. Missing exe -> skipped
+    with a ``<tool>_missing`` flag; no matching artifact -> skipped, no flag.
+    DB Browser is skipped (no SQL script configured in this stage; see
+    ftp_win/ez.py) unless a caller supplies one via ``config["ez_sql"]`` --
+    except for .SYN*DB files, which get Synology enrichment via
+    :func:`run_synology_ez_enrichment` (flag ``synology_ez_enrichment``).
+    Returns ``{"collection", "tools": {name: result}, "flags": [...]}``.
+    """
+    folder = Path(folder)
+    output_root = Path(output_root)
+    config = config or {}
+    if runner is None:
+        runner = run_command
+    if ez_dir is None:
+        ez_dir = config.get("ez_tools_dir") or config.get("ez_dir")
+    if tools is None:
+        tools = _ez.EZ_TOOLS
+    collection = folder.name
+    out_dir = output_root / collection
+    out_dir.mkdir(parents=True, exist_ok=True)
+    results: dict[str, dict] = {}
+    flags: list[str] = []
+    for tool in tools:
+        entry = {"status": "skipped", "output": None, "marker": None, "message": ""}
+        marker = out_dir / f"{tool.name}.COMPLETE"
+        canonical = out_dir / tool.output_name
+        entry["marker"] = str(marker)
+        if tool.name == "DB Browser" and _ez.synology_dbs(folder):
+            # Synology enrichment only; the Python dump (ftp_5_0) stays the
+            # path for Synology UAC collections. Generic .db handling below
+            # (config["ez_sql"]) is untouched for non-Synology databases.
+            enrich = run_synology_ez_enrichment(
+                folder, output_root, config, ez_dir=ez_dir, runner=runner,
+                force_reprocess=force_reprocess)
+            flags.extend(enrich["flags"])
+            entry.update(status=enrich["status"], message="synology enrichment",
+                         synology=enrich["dbs"])
+            if enrich["dbs"]:
+                first = next(iter(enrich["dbs"].values()))
+                entry["output"] = first.get("output")
+                entry["marker"] = first.get("marker", entry["marker"])
+            results[tool.name] = entry
+            continue
+        if force_reprocess:
+            clear_stage_complete(marker)
+        elif has_stage_complete(marker) and canonical.is_file() and canonical.stat().st_size > 0:
+            entry.update(status="skipped", output=str(canonical), message="already complete")
+            results[tool.name] = entry
+            continue
+        artifacts = _ez_find_artifacts(tool, folder)
+        if not artifacts:
+            entry["message"] = "no matching artifact"
+            results[tool.name] = entry
+            continue
+        exe = _ez.find_ez_tool(tool, ez_dir=ez_dir)
+        if not exe:
+            entry["message"] = "exe not found"
+            flags.append(f"{tool.name}_missing")
+            results[tool.name] = entry
+            continue
+        if tool.name == "DB Browser" and not config.get("ez_sql"):
+            entry["message"] = "no SQL script configured"
+            results[tool.name] = entry
+            continue
+        staging = folder / "_ez" / tool.name
+        extra = {"sql": config["ez_sql"]} if tool.name == "DB Browser" else {}
+        produced = None
+        if "-d" in tool.argv:
+            produced = _ez_run_once(runner, exe, tool, folder, staging, **extra)
+        else:
+            for artifact in artifacts:
+                produced = _ez_run_once(runner, exe, tool, artifact, staging, **extra)
+                if produced:
+                    break
+        if not produced:
+            entry.update(status="failed", message="tool failed or produced no CSV")
+            results[tool.name] = entry
+            continue
+        try:
+            shutil.copyfile(produced, canonical)
+        except OSError as exc:
+            entry.update(status="failed", message=f"canonical copy failed: {exc}")
+            results[tool.name] = entry
+            continue
+        mark_stage_complete(marker, {"stage": f"ez:{tool.name}", "tool": tool.name,
+                                     "exe": str(exe), "output": tool.output_name})
+        entry.update(status="success", output=str(canonical), message="completed")
+        results[tool.name] = entry
+    return {"collection": collection, "tools": results, "flags": flags}
 
 # =========================
 # DISCOVERY / SELECTION
@@ -1135,6 +1374,13 @@ def load_paths_from_config(config: dict) -> dict:
         config.get("kroll_batch_reb", r"C:\Tools\KAPE\Modules\bin\RECmd\BatchExamples\Kroll_Batch.reb")
     ).resolve()
 
+    ez_tools_dir = Path(config["ez_tools_dir"]).resolve() if config.get("ez_tools_dir") else (
+        Path(config["ez_dir"]).resolve() if config.get("ez_dir") else None)
+
+    velociraptor_exe = Path(config["velociraptor_exe"]).resolve() if config.get("velociraptor_exe") else None
+    if not velociraptor_exe or not velociraptor_exe.exists():
+        velociraptor_exe = find_velociraptor()
+
     return {
         "source_root": source_root,
         "unzip_root": unzip_root,
@@ -1146,6 +1392,8 @@ def load_paths_from_config(config: dict) -> dict:
         "sevenzip_exe": sevenzip_exe,
         "recmd_exe": recmd_exe,
         "kroll_batch": kroll_batch,
+        "ez_tools_dir": ez_tools_dir,
+        "velociraptor_exe": velociraptor_exe,
     }
 
 
@@ -1357,8 +1605,10 @@ def run_pipeline(args, config, config_path, script_dir, paths: dict):
     hayabusa_exe = paths["hayabusa_exe"]
     hayabusa_out = paths["hayabusa_out"]
     sevenzip_exe = paths["sevenzip_exe"]
+    velociraptor_exe = paths.get("velociraptor_exe")
     recmd_exe = paths["recmd_exe"]
     kroll_batch = paths["kroll_batch"]
+    ez_tools_dir = paths.get("ez_tools_dir")
 
     setup_logging(log_root)
     logging.info(f"=== Forensic Triage Parser v{SCRIPT_VERSION} starting ===")
@@ -1375,21 +1625,24 @@ def run_pipeline(args, config, config_path, script_dir, paths: dict):
         do_recmd = resolve_bool_option(args.recmd, config, "do_recmd", False)
         do_hayabusa = resolve_bool_option(args.hayabusa, config, "do_hayabusa", False)
         do_bulk_hayabusa = resolve_bool_option(args.bulk_hayabusa, config, "do_bulk_hayabusa", False)
+        do_ez = resolve_bool_option(getattr(args, "ez", False), config, "do_ez", False)
         force_reprocess = resolve_bool_option(args.force_reprocess, config, "force_reprocess", False)
         logging.info(
             f"[NON-INTERACTIVE] Stages: recmd={do_recmd} hayabusa={do_hayabusa} "
-            f"bulk_hayabusa={do_bulk_hayabusa} force_reprocess={force_reprocess}"
+            f"bulk_hayabusa={do_bulk_hayabusa} ez={do_ez} force_reprocess={force_reprocess}"
         )
     else:
         do_recmd = input("\n[OPTION] Run RECmd (Kroll_Batch)? (y/n): ").strip().lower() == "y"
         do_hayabusa = input("[OPTION] Run individual Hayabusa? (y/n): ").strip().lower() == "y"
         do_bulk_hayabusa = input("[OPTION] Run BULK Hayabusa? (y/n): ").strip().lower() == "y"
+        do_ez = input("[OPTION] Run EZ Tools? (y/n): ").strip().lower() == "y"
         force_reprocess = input(
             "\n[OPTION] Force re-extract and reprocess ALL collections? (y/n): "
         ).strip().lower() == "y"
         do_recmd = do_recmd or args.recmd
         do_hayabusa = do_hayabusa or args.hayabusa
         do_bulk_hayabusa = do_bulk_hayabusa or args.bulk_hayabusa
+        do_ez = do_ez or getattr(args, "ez", False)
         force_reprocess = force_reprocess or args.force_reprocess
 
     bulk_refresh_on_new_work = bool(config.get("bulk_refresh_on_new_work", True))
@@ -1457,6 +1710,8 @@ def run_pipeline(args, config, config_path, script_dir, paths: dict):
         "do_recmd": do_recmd,
         "do_hayabusa": do_hayabusa,
         "do_bulk_hayabusa": do_bulk_hayabusa,
+        "do_ez": do_ez,
+        "ez_tools_dir": str(ez_tools_dir) if ez_tools_dir else None,
         "bulk_refresh_on_new_work": bulk_refresh_on_new_work,
         "force_reprocess": False,
         "workers": configured_workers if configured_workers else (
@@ -1509,6 +1764,27 @@ def run_pipeline(args, config, config_path, script_dir, paths: dict):
               f"(up to {max_haya_workers} concurrent)")
 
     extracted_folders = []
+    ez_count = 0
+    ez_flags: list[str] = []
+
+    def _run_ez_for(folder: Path) -> None:
+        """EZ Tools for one extracted folder, before Hayabusa is queued."""
+        nonlocal ez_count
+        if not do_ez:
+            return
+        try:
+            result = run_ez_tools(folder, output_root, config, ez_dir=ez_tools_dir,
+                                  force_reprocess=force_reprocess)
+        except Exception as exc:
+            logging.error(f"EZ stage failed for {folder.name}: {exc}")
+            return
+        ez_flags.extend(result.get("flags", []))
+        statuses = {r.get("status") for r in result.get("tools", {}).values()}
+        ez_count += sum(1 for r in result.get("tools", {}).values() if r.get("status") == "success")
+        status = ensure_collection_status(collection_status, folder.name)
+        status["ez"] = "failed" if "failed" in statuses else (
+            "success" if "success" in statuses else "skipped")
+
     for item in tqdm(items_to_process, desc="Extract + early Hayabusa", unit="collection"):
         collection_name = item.stem if item.suffix.lower() == ".zip" else item.name
         status = ensure_collection_status(collection_status, collection_name)
@@ -1522,6 +1798,7 @@ def run_pipeline(args, config, config_path, script_dir, paths: dict):
                 print(f" [SKIP] {collection_name} - already fully processed (CSV stage)")
                 status["extract"] = "skipped"
                 extracted_folders.append(target_path)
+                _run_ez_for(target_path)
                 # Always check/run individual Hayabusa for already-extracted collections
                 # when the Hayabusa marker or output is missing.
                 if early_hayabusa_enabled:
@@ -1553,7 +1830,31 @@ def run_pipeline(args, config, config_path, script_dir, paths: dict):
                 print(f" [RESUME] {collection_name} - extraction already exists")
                 status["extract"] = "skipped"
         if not target_path.exists():
-            if item.suffix.lower() == ".zip":
+            if item.suffix.lower() == ".vrz":
+                # Offline container: prefer `velociraptor unzip` (path remap);
+                # fall back to 7-Zip/zipfile and flag the missing remap.
+                extracted_ok = False
+                if velociraptor_exe and Path(velociraptor_exe).exists():
+                    extracted_ok = run_velociraptor_unzip(velociraptor_exe, item, target_path)
+                if extracted_ok:
+                    status["velo_unzip"] = "success"
+                else:
+                    status["velo_unzip"] = "fallback"
+                    status.setdefault("flags", []).extend(["velo_unzip_fallback", "remap_not_run"])
+                    if sevenzip_exe and Path(sevenzip_exe).exists():
+                        extracted_ok = run_7zip_extract(sevenzip_exe, item, target_path)
+                    if not extracted_ok:
+                        try:
+                            safe_zip_extract(item, target_path)
+                            extracted_ok = True
+                        except Exception as e:
+                            logging.error(f"zipfile extract failed for {item}: {e}")
+                if not extracted_ok:
+                    logging.error(f"Extraction failed for {item}")
+                    record_error(run_errors, "extract", collection_name, f"Extraction failed for {item}")
+                    status["extract"] = "failed"
+                    continue
+            elif item.suffix.lower() == ".zip":
                 logging.info(f"Extracting ZIP: {item}")
                 print(f" [7Z] Extracting: {item.name}")
                 extracted_ok = False
@@ -1587,6 +1888,7 @@ def run_pipeline(args, config, config_path, script_dir, paths: dict):
 
         extracted_folders.append(target_path)
 
+        _run_ez_for(target_path)
         # Kick off individual Hayabusa as soon as this collection is ready
         if early_hayabusa_enabled and target_path.exists():
             fut = haya_executor.submit(
@@ -1657,7 +1959,14 @@ def run_pipeline(args, config, config_path, script_dir, paths: dict):
             for json_file in results_dir.rglob("*.json"):
                 tasks.append((str(json_file), str(results_dir), str(output_root), collection_name))
                 found_any = True
+            # .jsonl is line-delimited JSON — same NDJSON path as *.json.
+            for json_file in results_dir.rglob("*.jsonl"):
+                tasks.append((str(json_file), str(results_dir), str(output_root), collection_name))
+                found_any = True
         if not found_any:
+            # Files-only / offline drops: no server JSON under results/.
+            status["csv"] = "skipped"
+            status["json_csv"] = "skipped"
             logging.info(f"No JSON files found under results folders for collection: {collection_name}")
     logging.info(f"Stage 2 task discovery complete. Queued {len(tasks)} JSON files.")
     print(f"[INFO] Stage 2 task discovery complete. Queued {len(tasks)} JSON files.")
@@ -2052,7 +2361,9 @@ def run_pipeline(args, config, config_path, script_dir, paths: dict):
         "collections": collection_status,
         "errors": run_errors,
         "status": "failed" if run_errors else "ok",
-        "stages": {"recmd": recmd_count, "hayabusa": haya_count, "bulk_hayabusa": bulk_status},
+        "stages": {"recmd": recmd_count, "hayabusa": haya_count, "bulk_hayabusa": bulk_status,
+                   "ez_tools": ez_count},
+        "flags": ez_flags,
         "windows_collections": len(items_to_process),
         "hayabusa_out": str(hayabusa_out) if hayabusa_out else None,
     }
@@ -2077,6 +2388,10 @@ def main():
                         help="Enable individual Hayabusa stage (overrides config when set)")
     parser.add_argument("--bulk-hayabusa", action="store_true",
                         help="Enable bulk Hayabusa stage (overrides config when set)")
+    parser.add_argument("--ez", action="store_true",
+                        help="Enable EZ Tools stage (overrides config when set)")
+    parser.add_argument("--ez-tools-dir", dest="ez_tools_dir", type=str, default=None,
+                        help="Directory containing EZ Tool exes")
     parser.add_argument("--force-reprocess", action="store_true",
                         help="Force re-extract and reprocess all collections (overrides config when set)")
     parser.add_argument("--verbose", "-v", action="store_true",
@@ -2194,6 +2509,13 @@ def run_velo_windows(items: list[Path], config: dict, config_path: Path, script_
         cli.hayabusa = haya_ok
     if not getattr(cli, "bulk_hayabusa", False) and "do_bulk_hayabusa" not in config:
         cli.bulk_hayabusa = haya_ok
+    if not getattr(cli, "ez", False) and "do_ez" not in config:
+        ez_dir = getattr(cli, "ez_tools_dir", None) or paths.get("ez_tools_dir") or config.get("ez_tools_dir")
+        cli.ez = any(_ez.find_ez_tool(tool, ez_dir=ez_dir) for tool in _ez.EZ_TOOLS)
+    if getattr(cli, "ez_tools_dir", None):
+        paths["ez_tools_dir"] = Path(cli.ez_tools_dir)
+    if getattr(cli, "velociraptor_exe", None):
+        paths["velociraptor_exe"] = Path(cli.velociraptor_exe)
     summary = run_pipeline(cli, config, config_path, script_dir, paths) or {}
     summary.setdefault("windows_collections", len(items))
     summary.setdefault("hayabusa_out", str(paths.get("hayabusa_out")))
