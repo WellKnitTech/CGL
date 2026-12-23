@@ -20,8 +20,8 @@ The mill **runs on Windows lab VMs** (`py -3` / `cgl.cmd`). Collections can be L
 ```bash
 git clone https://github.com/WellKnitTech/CGL.git
 cd CGL
-npm install
-npx tsx --test src/lib/ftp/pipeline.test.ts
+npm ci
+npm run test:mill
 python3 -m py_compile public/ftp_5_0.py
 npm run dev
 ```
@@ -39,7 +39,7 @@ powershell -File public\cgl.ps1 -RegisterTask        # run PowerShell as Adminis
 powershell -File public\cgl.ps1 -RegisterProtocol    # cgl: links open CSVOutput in Explorer
 ```
 
-Python 3.10+. Stdlib is enough. Optional for large Velociraptor JSON: `pip install -r requirements.txt` (`tqdm`, `orjson`, `ijson`).
+Python 3.10+. Stdlib is enough. Optional for large Velociraptor JSON: `pip install -r public\requirements.txt` (`tqdm`, `orjson`, `ijson`).
 
 Full appliance setup — folder layout, `ftp_windows.py` copy, scheduled task, loopback dashboard (`npm run appliance`), disk-backed sign-off, backup (copy `E:\Results`), recovery, and operator ACL notes — is in [the appliance runbook](./docs/appliance-runbook.md).
 
