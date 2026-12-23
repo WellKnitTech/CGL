@@ -7,7 +7,8 @@ import { describe, it } from "node:test";
 import { DEMO_CASES } from "./demo-cases.ts";
 import { inventoryCsv, toCsv } from "./csv.ts";
 import { buildFleet } from "./inventory.ts";
-import { planStages } from "./plan.ts";
+import { idleStages, planStages } from "./plan.ts";
+import { kindBadgeClass, kindLabel, osFamily } from "./kind.ts";
 import { millCommand, millTaskCommand, pathWarnings, pathsConfig, trimPaths, parsedDiskPath, folderOf, joinWin } from "./paths.ts";
 import { foldAssignments, foldEvents, foldLead, foldRoster, isSeatInitials, makeAssign, makeEvent, makeLead, makeRoster, mergeEventLogs, normalizeInitials, teamList } from "./collab.ts";
 import { mapLegacyStatus } from "./review.ts";
@@ -50,6 +51,87 @@ describe("ftp 5.0 auto mill", () => {
     assert.equal(planStages("uac_esxi").json_csv, "skip");
     assert.equal(planStages("velo_windows").synology_sqlite, "skip");
     assert.equal(planStages("uac_linux").linux_logs, "run");
+  });
+
+  it("disk_image queues Linux-worker stages and skips Windows/UAC stages", () => {
+    const p = planStages("disk_image");
+    assert.equal(p.linux, "queued");
+    assert.equal(p.image_probe, "queued");
+    assert.equal(p.sleuth_kit, "queued");
+    assert.equal(p.plaso_timeline, "queued");
+    assert.equal(p.volatility, "skip");
+    assert.equal(p.extract, "run");
+    assert.equal(p.classify, "run");
+    assert.equal(p.digest, "run");
+    for (const s of ["json_csv", "recmd", "hayabusa", "ez_tools", "synology_sqlite", "esxi_logs", "linux_common", "linux_logs", "cloud_jsonl", "velo_unzip"] as const) {
+      assert.equal(p[s], "skip", s);
+    }
+  });
+
+  it("memory_image queues volatility and skips sleuth_kit", () => {
+    const p = planStages("memory_image");
+    assert.equal(p.linux, "queued");
+    assert.equal(p.volatility, "queued");
+    assert.equal(p.image_probe, "queued");
+    assert.equal(p.plaso_timeline, "queued");
+    assert.equal(p.sleuth_kit, "skip");
+    assert.equal(p.hayabusa, "skip");
+    assert.equal(p.json_csv, "skip");
+  });
+
+  it("cloud kinds run cloud_jsonl, queue plaso, skip Hayabusa", () => {
+    for (const kind of ["cloud_aws", "cloud_azure", "cloud_gcp", "cloud_m365"] as const) {
+      const p = planStages(kind);
+      assert.equal(p.cloud_jsonl, "run", kind);
+      assert.equal(p.plaso_timeline, "queued", kind);
+      assert.equal(p.hayabusa, "skip", kind);
+      assert.equal(p.json_csv, "skip", kind);
+      assert.equal(p.linux, "skip", kind);
+    }
+  });
+
+  it("velo_files runs RECmd/Hayabusa/EZ, skips JSON→CSV and velo_unzip", () => {
+    const p = planStages("velo_files");
+    assert.equal(p.json_csv, "skip");
+    assert.equal(p.recmd, "run");
+    assert.equal(p.hayabusa, "run");
+    assert.equal(p.ez_tools, "run");
+    assert.equal(p.velo_unzip, "skip");
+    assert.equal(p.linux, "skip");
+  });
+
+  it("velo_offline is velo_files plus velo_unzip", () => {
+    const p = planStages("velo_offline");
+    assert.equal(p.velo_unzip, "run");
+    assert.equal(p.json_csv, "skip");
+    assert.equal(p.recmd, "run");
+    assert.equal(p.hayabusa, "run");
+    assert.equal(p.ez_tools, "run");
+  });
+
+  it("new kinds have labels, badge classes, and OS families", () => {
+    assert.equal(kindLabel("disk_image"), "Disk Image");
+    assert.equal(kindLabel("memory_image"), "Memory Image");
+    assert.equal(kindLabel("cloud_aws"), "Cloud · AWS");
+    assert.equal(kindLabel("cloud_azure"), "Cloud · Azure");
+    assert.equal(kindLabel("cloud_gcp"), "Cloud · GCP");
+    assert.equal(kindLabel("cloud_m365"), "Cloud · M365");
+    assert.equal(kindLabel("velo_files"), "Velociraptor · Files");
+    assert.equal(kindLabel("velo_offline"), "Velociraptor · Offline");
+    assert.equal(kindLabel("unknown"), "Unclassified");
+    assert.equal(kindBadgeClass("disk_image"), "bg-warn/20 text-warn");
+    assert.equal(kindBadgeClass("memory_image"), "bg-warn/20 text-warn");
+    assert.equal(kindBadgeClass("cloud_aws"), "bg-accent/15 text-fg");
+    assert.equal(kindBadgeClass("unknown"), "bg-surface-2 text-muted");
+    assert.equal(osFamily("velo_files"), "windows");
+    assert.equal(osFamily("velo_offline"), "windows");
+    assert.equal(osFamily("disk_image"), "unknown");
+    assert.equal(osFamily("cloud_gcp"), "unknown");
+  });
+
+  it("StageStatus vocabulary is unchanged: queued plans still idle/skip, no new status", () => {
+    assert.deepEqual(new Set(Object.values(idleStages())), new Set(["idle"]));
+    assert.equal(planStages("disk_image").linux, "queued"); // plan value only
   });
 
   it("fleet inventory tracks hostnames and cross-OS users", () => {

@@ -57,6 +57,18 @@ export function runPipeline(cas: DemoCase): PipelineResult {
     : [];
   stages.hayabusa = plan.hayabusa === "run" ? (jsonCsvFiles ? "success" : "failed") : "skipped";
   stages.recmd = plan.recmd === "run" ? "success" : "skipped";
+  // New-tier stages have no demo parser yet: never fabricate success.
+  // Queued work (Linux worker) is recorded as skipped, plus a flag below.
+  for (const id of ["ez_tools", "image_probe", "sleuth_kit", "volatility", "plaso_timeline", "cloud_jsonl", "linux", "velo_unzip"] as StageId[]) {
+    stages[id] = "skipped";
+  }
+  const queuedFlags = (Object.entries(plan) as [StageId, string][])
+    .filter(([, v]) => v === "queued")
+    .map(([id]) => ({
+      code: id === "linux" ? "linux_worker_required" : `${id}_queued`,
+      severity: "info" as const,
+      message: `${id} queued for the Linux worker; recorded as skipped on the Windows mill.`,
+    }));
   stages.digest = "success";
 
   const extra = [
@@ -83,7 +95,7 @@ export function runPipeline(cas: DemoCase): PipelineResult {
     collection,
     host,
     files,
-    flags: syn.flags,
+    flags: [...syn.flags, ...queuedFlags],
     conn: syn.conn,
     sys: syn.sys,
     history: hist,

@@ -13,6 +13,14 @@ const LABEL: Record<StageId, string> = {
   esxi_logs: "ESXi logs",
   linux_common: "History",
   linux_logs: "Linux IR",
+  ez_tools: "EZ Tools",
+  image_probe: "Image Probe",
+  sleuth_kit: "Sleuth Kit",
+  volatility: "Volatility",
+  plaso_timeline: "Plaso",
+  cloud_jsonl: "Cloud JSONL",
+  linux: "Linux Worker",
+  velo_unzip: "Velo Unzip",
   digest: "Digest",
 };
 

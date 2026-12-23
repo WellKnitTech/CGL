@@ -5,6 +5,14 @@ export type CollectionKind =
   | "uac_unix"
   | "uac_synology"
   | "uac_esxi"
+  | "disk_image"
+  | "memory_image"
+  | "cloud_aws"
+  | "cloud_azure"
+  | "cloud_gcp"
+  | "cloud_m365"
+  | "velo_files"
+  | "velo_offline"
   | "unknown";
 
 export type StageId =
@@ -17,7 +25,21 @@ export type StageId =
   | "esxi_logs"
   | "linux_common"
   | "linux_logs"
+  | "ez_tools"
+  | "image_probe"
+  | "sleuth_kit"
+  | "volatility"
+  | "plaso_timeline"
+  | "cloud_jsonl"
+  | "linux"
+  | "velo_unzip"
   | "digest";
+
+/** Plan value: "queued" means the Linux worker / later tier owns it — the
+ *  Windows mill records the stage as `skipped` (StageStatus has no queued
+ *  state) plus a flag. See plan.ts. */
+export type StagePlanValue = "run" | "skip" | "queued";
+export type StagePlan = Record<StageId, StagePlanValue>;
 
 export type StageStatus = "idle" | "running" | "success" | "skipped" | "failed";
 
