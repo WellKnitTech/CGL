@@ -65,7 +65,9 @@ py -3 ftp_5_0.py --source E:\data_ingest --unzip E:\Results\Extracted --out E:\R
 
 | Ask | Touch |
 |---|---|
-| New log family / UAC kind | `src/lib/ftp/classify.ts`, `plan.ts`, `linux-logs.ts`, `public/ftp_5_0.py` |
+| New log family / UAC kind | `src/lib/ftp/classify.ts`, `plan.ts`, `linux-logs.ts`, `public/ftp_5_0.py`, `fixtures/classify-cases.json` (both suites) |
+| Linux worker stages (disk/memory/Plaso) | `public/ftp_linux.py` (+ `analysis/Dockerfile`) - never the Windows mill |
+| EZ Tools | `public/ftp_win/ez.py` (registry) + `run_ez_tools` in `public/ftp_windows.py`; docs in `docs/ez-tools.md` |
 | Worklist / lead / initials | `collab.ts`, `workbench.tsx`, `worklist-panel.tsx` |
 | Paths / Explorer links / tool binaries | `paths.ts` (`parsedDiskPath` → CSVOutput). 7-Zip, RECmd, Hayabusa, Kroll are configurable; blank = auto-detect. |
 | Demo collections | `demo-cases.ts` (keep fictional) |

@@ -1,10 +1,10 @@
-# Evidence tooling extension — design (not yet implemented)
+# Evidence tooling extension — design + implementation status
 
-> Status: plan in `.hermes/plans/2026-12-23_034703-cgl-evidence-tooling.md` (Phase 0, PR 0). This doc is the design; the plan is the implementation sequence.
+> Status: plan in `.hermes/plans/2026-12-23_034703-cgl-evidence-tooling.md` (Phase 0, PR 0). This doc is the design; the plan is the implementation sequence. Implementation status: see §5 below (updated 2026-12-23, version 5.1.0).
 
-Status: scoping only. No code changed except this doc. Verified against
-`b1202b3` (Merge PR #9). Mill host had no TSK/Volatility/Plaso installed —
-the Linux tier below must be a container, not a host assumption.
+Originally scoping only, verified against `b1202b3` (Merge PR #9).
+Mill host had no TSK/Volatility/Plaso installed — the Linux tier
+below is a container, not a host assumption.
 
 ## 1. What CGL does today (verified)
 
@@ -128,3 +128,18 @@ The mill is Windows + stdlib-only; TSK/Volatility/Plaso/EWF/qemu-img are Linux-n
 ## 4. Safety rules carried over
 
 Read-only mounts/copies, SHA-256 originals before analysis, never execute recovered files, never mount evidence read-write, Volatility symbol downloads are network — cache/offline-gate them, cloud credentials stay server-side (existing Settings pattern) and out of the mill config, redact secrets in cloud/Entra exports.
+
+## 5. Implementation status (2026-12-23, version 5.1.0)
+
+| Phase | Status | Where / evidence |
+|---|---|---|
+| P0 — Safe detection | Done | Kinds `disk_image`, `memory_image`, `cloud_aws/azure/gcp/m365`, `velo_files`, `velo_offline` in `src/lib/ftp/types.ts` + `classify.ts` + `public/ftp_5_0.py`; magic/shape-first detection; disk/memory never extracted, queued for the Linux worker; `fixtures/classify-cases.json` conformance in both suites. |
+| P1 — EZ suite on Windows | Done (registry subset) | `public/ftp_win/ez.py` (MFTECmd, PECmd, LECmd, RBCmd, JLECmd, AmcacheParser, SBECmd, SrumECmd, DB Browser), `run_ez_tools` in `ftp_windows.py`, `--ez`/`--ez-tools-dir`. Not included: EvtxECmd, SQLECmd, WxTCmd, RLA (see `docs/ez-tools.md`). EZ exes are located, not SHA256-pinned — only Kroll is. |
+| P2 — Linux worker | Done, fake-tool verified | `public/ftp_linux.py` + `analysis/Dockerfile` (pinned tools, `--doctor` smoke check): `image_probe`, Sleuth Kit `mmls`/`fsstat`/`fls` + `icat` allowlist with destination containment, Plaso, Volatility 3 (probe order windows→linux→mac, pinned plugin sets), queued-marker flow, PID lock. Real ext4 smoke not run (no container runtime in the verification environment). |
+| P3 — Synology | Done (SQLite) | All-table dump in `ftp_5_0.py:dump_synology_csv` (any `.SYN*DB`, per-source DB+WAL+SHM copy, read-only); TS parser generalized (`synology.ts`); EZ enrichment via DB Browser (`ez.py`, `run_synology_ez_enrichment`). Not done: Drive `@sync` DB, Postgres export. |
+| P4 — Cloud + workbench | Done (parsers) | `cloud_detect` (first 64 KiB, gzip first-member only) + `parse_cloud` → `cloud_events.csv` (normalized schema, 4 KiB `detail` cap); workbench demos `cloud-01`/`disk-01`/`mem-01`. Not done: `velo_unzip`/`velo_remap` (offline collector remap), Plaso cloud jsonl ingestion, super-timeline export. |
+| P5 — Hardening/docs | This sweep | `docs/linux-worker-runbook.md`, `docs/ez-tools.md`, AGENTS.md routing, this table, VERSION 5.1.0 (minor for P1/P2). Security invariants: no stage executes evidence files; worker `--source` mounted read-only; `icat` destination containment test. |
+
+Open follow-ups (not blockers): real ext4 image smoke in a container
+environment; EZ exe SHA256 allow-list; EvtxECmd/SQLECmd if a gap
+appears; Synology Drive/Postgres; Velociraptor offline remap.
