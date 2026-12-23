@@ -1,0 +1,23 @@
+# Dependabot configuration for CGL.
+# Security updates (Dependabot security advisories) are enabled at the
+# repository level via security_and_analysis.dependabot_security_updates;
+# this file controls version-update PRs. S1 triage (2026-12-23) made no
+# deferral verdicts, so there are deliberately no ignore rules.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: UTC
+    open-pull-requests-limit: 10
+    groups:
+      npm-minor-and-patch:
+        update-types:
+          - minor
+          - patch
+    labels:
+      - dependencies
+      - npm
