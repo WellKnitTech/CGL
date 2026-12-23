@@ -13,7 +13,159 @@ import { millCommand, millTaskCommand, pathWarnings, pathsConfig, trimPaths, par
 import { foldAssignments, foldEvents, foldLead, foldRoster, isSeatInitials, makeAssign, makeEvent, makeLead, makeRoster, mergeEventLogs, normalizeInitials, teamList } from "./collab.ts";
 import { mapLegacyStatus } from "./review.ts";
 import { appendReviewEvent, loadReviewLog, millDiskPaths, readMillStatus, reviewSidecarPath } from "./mill-store.server.ts";
+import { ezArtifact, EZ_TOOLS } from "./artifacts.ts";
+import { parseSynology, synExportLabel } from "./synology.ts";
 import { runPipeline } from "./pipeline.ts";
+
+describe("EZ Tools demo stage (1.3)", () => {
+  const velo = (tree: Record<string, string>) => ({
+    id: "ez-demo",
+    title: "EZ-DEMO",
+    subtitle: "Velociraptor Windows",
+    archiveName: "F-EZ-DEMO-collection.zip",
+    tree: { "collection.json": '{"hostname":"EZ-DEMO"}', ...tree },
+  });
+
+  it("ezArtifact maps tool names to canonical CSV names", () => {
+    assert.equal(ezArtifact("PECmd"), "PECmd.csv");
+    assert.equal(ezArtifact("mftEcmd"), "MFTECmd.csv");
+    assert.equal(ezArtifact("ShellBagsExplorer"), "ShellBagsExplorer.csv");
+    assert.equal(ezArtifact("NoSuchTool"), undefined);
+    assert.equal(EZ_TOOLS.length, 9);
+    for (const t of EZ_TOOLS) assert.equal(ezArtifact(t.name), t.outputName);
+  });
+
+  it("succeeds only with a matching artifact, surfacing canonical CSVs with no fabricated rows", () => {
+    const r = runPipeline(velo({
+      "C/Prefetch/APP.EXE-123.pf": "pf",
+      "C/Users/cbravo/NTUSER.DAT": "hive",
+      "C/Users/cbravo/NTUSER.DAT.json": "not an EZ input",
+    }));
+    assert.equal(r.kind, "velo_windows");
+    assert.equal(r.stages.ez_tools, "success");
+    const ez = r.artifacts.filter((a) => a.stage === "ez_tools");
+    assert.deepEqual(ez.map((a) => a.outFile).sort(), ["PECmd.csv", "ShellBagsExplorer.csv"]);
+    assert.ok(ez.every((a) => a.rows === 0 && a.present && a.family === "ez"));
+  });
+
+  it("skips when no EZ input exists, including the shipped win-184 demo", () => {
+    const r = runPipeline(velo({ "results/Windows.System.Pslist.json": "[]" }));
+    assert.equal(r.stages.ez_tools, "skipped");
+    assert.equal(r.artifacts.some((a) => a.stage === "ez_tools"), false);
+    const win = runPipeline(DEMO_CASES.find((c) => c.id === "win-184")!);
+    assert.equal(win.stages.ez_tools, "skipped");
+    assert.equal(win.artifacts.some((a) => a.stage === "ez_tools"), false);
+  });
+
+  it("never runs EZ on UAC kinds, and a bare .db does not count (DB Browser needs SQL)", () => {
+    const uac = runPipeline({
+      id: "ez-uac",
+      title: "ez-uac",
+      subtitle: "Linux",
+      archiveName: "uac-ez-uac-linux-20260903191000.tar.gz",
+      tree: {
+        "uac.log": "hostname: ez-uac\nos: Linux\n",
+        "var/log/auth.log": "Sep  3 19:01:01 ez-uac sshd: ok\n",
+        "C/Users/cbravo/NTUSER.DAT": "hive",
+      },
+    });
+    assert.equal(uac.stages.ez_tools, "skipped");
+    assert.equal(uac.artifacts.some((a) => a.stage === "ez_tools"), false);
+    const dbOnly = runPipeline(velo({ "data/thing.db": "db" }));
+    assert.equal(dbOnly.stages.ez_tools, "skipped");
+    assert.equal(dbOnly.artifacts.some((a) => a.outFile === "DB Browser.csv"), false);
+    // A real EZ hit must not drag a DB Browser artifact in via a stray .db.
+    const mixed = runPipeline(velo({ "C/Prefetch/APP.EXE-123.pf": "pf", "data/thing.db": "db" }));
+    assert.equal(mixed.stages.ez_tools, "success");
+    assert.deepEqual(mixed.artifacts.filter((a) => a.stage === "ez_tools").map((a) => a.outFile), ["PECmd.csv"]);
+  });
+});
+
+describe("Synology generic .SYN*DB CSV exports (3.2)", () => {
+  const tree = {
+    "var/log/synolog/.SYNOCONNDB.csv": "time,user,ip,protocol,level,msg\n1756910000,admin,10.4.2.18,SMB,info,login\n",
+    "var/log/synolog/.SYNOSYSDB.csv": "time,username,level,msg\n1756910000,admin,info,DSM boot\n",
+    // Fixture named in the task: .SYNOSYSLOGDB_logs.csv, alias headers.
+    "var/log/synolog/.SYNOSYSLOGDB_logs.csv":
+      "timestamp,user_name,ip_address,severity,event\n1756910200,cbravo,10.9.8.7,warn,failed login\n1756910300,admin,10.4.2.18,info,log viewed\n",
+    "var/log/synolog/SYNODRIVE_files.csv": "time,user,ip,level,msg\n1756910400,cbravo,10.4.2.44,info,shared folder opened\n",
+    "var/log/synolog/SYNOPOSTGRES_access.csv": "created_at,account,remote_ip,priority,description\n1756910500,cbravo,10.9.8.7,warn,query blocked\n",
+    // Raw DB / sidecar: never parsed (CSV exports only, no live DB access).
+    "var/log/synolog/.SYNOSYSLOGDB": "SQLite format 3\x00binary",
+    "var/log/synolog/.SYNOSYSLOGDB-wal": "binary",
+  };
+
+  it("keeps SYNOCONNDB/SYNOSYSDB fast paths and generalizes other .SYN*DB exports", () => {
+    const flags: { code: string; severity: "info" | "warn" | "gap"; message: string }[] = [];
+    const r = parseSynology(tree, flags);
+    assert.equal(r.conn.length, 1);
+    assert.equal(r.conn[0].user, "admin");
+    assert.equal(r.sys.length, 1);
+    assert.equal(r.sys[0].username, "admin");
+    assert.equal(r.syn.length, 4);
+    const log = r.syn.find((s) => s.label === "SYNOSYSLOGDB")!;
+    assert.equal(log.table, "logs");
+    assert.equal(log.user, "cbravo");
+    assert.equal(log.username, "cbravo");
+    assert.equal(log.ip, "10.9.8.7");
+    assert.equal(log.level, "warn");
+    assert.equal(log.msg, "failed login");
+    assert.equal(log.tsEpoch, 1756910200);
+    assert.equal(log.tsUtc, "2025-09-03T14:36:40Z");
+    assert.equal(r.syn.find((s) => s.label === "SYNODRIVE")!.msg, "shared folder opened");
+    const pg = r.syn.find((s) => s.label === "SYNOPOSTGRES")!;
+    assert.equal(pg.user, "cbravo");
+    assert.equal(pg.ip, "10.9.8.7");
+    assert.equal(pg.level, "warn");
+    assert.equal(pg.msg, "query blocked");
+    assert.equal(r.generic, r.syn);
+  });
+
+  it("flags synology_drive / synology_postgres presence, once each", () => {
+    const flags: { code: string; severity: "info" | "warn" | "gap"; message: string }[] = [];
+    parseSynology(tree, flags);
+    assert.equal(flags.filter((f) => f.code === "synology_drive").length, 1);
+    assert.equal(flags.filter((f) => f.code === "synology_postgres").length, 1);
+    assert.ok(flags.every((f) => f.message.includes("CSV exports only") || f.code === "no_synoconn" || !["synology_drive", "synology_postgres"].includes(f.code)));
+  });
+
+  it("synExportLabel accepts dotted/undotted <label>_<table>.csv and rejects raw DBs", () => {
+    assert.deepEqual(synExportLabel(".SYNOSYSLOGDB_logs.csv"), { label: "SYNOSYSLOGDB", table: "logs" });
+    assert.deepEqual(synExportLabel("SYNODRIVE2DB_files.csv"), { label: "SYNODRIVE2DB", table: "files" });
+    assert.deepEqual(synExportLabel(".SYNOCONNDB.csv"), { label: "SYNOCONNDB", table: "" });
+    assert.equal(synExportLabel(".SYNOSYSLOGDB"), null);
+    assert.equal(synExportLabel(".SYNOSYSLOGDB-wal"), null);
+    assert.equal(synExportLabel("auth.log"), null);
+  });
+
+  it("falls back to remaining columns for msg and parses ISO times", () => {
+    const flags: { code: string; severity: "info" | "warn" | "gap"; message: string }[] = [];
+    const r = parseSynology({
+      "x/SYNOWEIRDB_events.csv": "datetime,user,detail\n2025-09-03T16:20:00Z,admin,extra field\n",
+    }, flags);
+    assert.equal(r.syn.length, 1);
+    assert.equal(r.syn[0].msg, "extra field");
+    assert.equal(r.syn[0].tsUtc, "2025-09-03T16:20:00Z");
+  });
+
+  it("pipeline surfaces generic rows and artifacts for .SYNOSYSLOGDB_logs.csv", () => {
+    const r = runPipeline({
+      id: "nas-generic",
+      title: "nas-generic",
+      subtitle: "Synology DSM",
+      archiveName: "uac-nas-generic-linux-20260903160211.tar.gz",
+      tree: {
+        "uac.log": "hostname: nas-generic\nos: Linux\n",
+        "root/.ash_history": "ls\n",
+        "var/log/synolog/.SYNOSYSLOGDB_logs.csv": "time,user,ip,level,msg\n1756910200,cbravo,10.9.8.7,warn,failed login\n",
+      },
+    });
+    assert.equal(r.kind, "uac_synology");
+    assert.equal(r.syn.length, 1);
+    assert.equal(r.syn[0].label, "SYNOSYSLOGDB");
+    assert.ok(r.artifacts.some((a) => a.outFile === "SYNOSYSLOGDB_logs.csv" && a.rows === 1));
+  });
+});
 
 describe("ftp 5.0 auto mill", () => {
   it("Synology auto-runs sqlite+history and skips Hayabusa", () => {
@@ -132,6 +284,53 @@ describe("ftp 5.0 auto mill", () => {
   it("StageStatus vocabulary is unchanged: queued plans still idle/skip, no new status", () => {
     assert.deepEqual(new Set(Object.values(idleStages())), new Set(["idle"]));
     assert.equal(planStages("disk_image").linux, "queued"); // plan value only
+  });
+
+  it("cloud-01 CloudTrail JSONL succeeds via cloud_jsonl, skips Hayabusa", () => {
+    const r = runPipeline(DEMO_CASES.find((c) => c.id === "cloud-01")!);
+    assert.equal(r.kind, "cloud_aws");
+    assert.equal(r.stages.cloud_jsonl, "success");
+    assert.equal(r.cloudRows, 3);
+    assert.equal(r.stages.hayabusa, "skipped");
+    assert.equal(r.stages.json_csv, "skipped");
+    assert.equal(r.stages.plaso_timeline, "skipped");
+    assert.ok(r.flags.some((f) => f.code === "plaso_timeline_queued"));
+    const art = r.artifacts.find((a) => a.outFile === "cloud_events.csv");
+    assert.ok(art);
+    assert.equal(art!.stage, "cloud_jsonl");
+    assert.equal(art!.rows, 3);
+    assert.ok(r.asset.users.some((u) => u.name === "cbravo"));
+  });
+
+  it("cloud kind with no parseable records fails cloud_jsonl, never fake success", () => {
+    const r = runPipeline({
+      id: "cloud-bad",
+      title: "cloud-bad",
+      subtitle: "AWS",
+      archiveName: "cloud-bad.zip",
+      tree: { "trail.jsonl": '{"eventSource":"ec2.amazonaws.com","eventName":42}\nnot json\n' },
+    });
+    assert.equal(r.kind, "cloud_aws");
+    assert.equal(r.stages.cloud_jsonl, "failed");
+    assert.equal(r.cloudRows, 0);
+    assert.ok(r.flags.some((f) => f.code === "cloud_unrecognized"));
+    assert.equal(r.artifacts.some((a) => a.outFile === "cloud_events.csv"), false);
+  });
+
+  it("disk/memory demos skip every analysis stage and flag linux_worker_required", () => {
+    const disk = runPipeline(DEMO_CASES.find((c) => c.id === "disk-01")!);
+    assert.equal(disk.kind, "disk_image");
+    const mem = runPipeline(DEMO_CASES.find((c) => c.id === "mem-01")!);
+    assert.equal(mem.kind, "memory_image");
+    for (const r of [disk, mem]) {
+      for (const s of ["image_probe", "sleuth_kit", "volatility", "plaso_timeline", "linux", "cloud_jsonl", "json_csv", "recmd", "hayabusa", "ez_tools", "synology_sqlite", "linux_logs", "velo_unzip"] as const) {
+        assert.equal(r.stages[s], "skipped", `${r.kind} ${s}`);
+      }
+      assert.ok(r.flags.some((f) => f.code === "linux_worker_required"), r.kind);
+      assert.equal(r.cloudRows, 0);
+    }
+    assert.equal(disk.stages.sleuth_kit, "skipped");
+    assert.equal(mem.stages.volatility, "skipped");
   });
 
   it("fleet inventory tracks hostnames and cross-OS users", () => {

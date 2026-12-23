@@ -9,6 +9,7 @@ export type MillPaths = {
   hayabusaDir?: string;
   hayabusaOut?: string;
   krollBatch?: string;
+  ezToolsDir?: string;
 };
 
 const KEY = "ftp50.paths";
@@ -24,6 +25,7 @@ export const DEFAULT_PATHS: MillPaths = {
   hayabusaDir: "",
   hayabusaOut: "",
   krollBatch: "",
+  ezToolsDir: "",
 };
 
 export function loadPaths(): MillPaths {
@@ -54,6 +56,7 @@ export function trimPaths(p: MillPaths): MillPaths {
     hayabusaDir: (p.hayabusaDir ?? "").trim(),
     hayabusaOut: (p.hayabusaOut ?? "").trim(),
     krollBatch: (p.krollBatch ?? "").trim(),
+    ezToolsDir: (p.ezToolsDir ?? "").trim(),
   };
 }
 
@@ -88,6 +91,7 @@ export function pathsConfig(p: MillPaths) {
   if (t.hayabusaDir) cfg.hayabusa_dir = t.hayabusaDir;
   if (t.hayabusaOut) cfg.hayabusa_out = t.hayabusaOut;
   if (t.krollBatch) cfg.kroll_batch_reb = t.krollBatch;
+  if (t.ezToolsDir) cfg.ez_tools_dir = t.ezToolsDir;
   return cfg;
 }
 
@@ -103,6 +107,7 @@ function toolFlags(p: MillPaths): string {
   if (t.hayabusaDir) parts.push(`--hayabusa-dir ${q(t.hayabusaDir)}`);
   if (t.hayabusaOut) parts.push(`--hayabusa-out ${q(t.hayabusaOut)}`);
   if (t.krollBatch) parts.push(`--kroll ${q(t.krollBatch)}`);
+  if (t.ezToolsDir) parts.push(`--ez-tools-dir ${q(t.ezToolsDir)}`);
   return parts.length ? ` ${parts.join(" ")}` : "";
 }
 

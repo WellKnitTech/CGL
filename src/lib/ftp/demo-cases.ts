@@ -90,4 +90,34 @@ export const DEMO_CASES: DemoCase[] = [
       "var/adm/messages": "Sep  3 21:02:00 fw-01 kernel: pf: state insert\n",
     },
   },
+  {
+    id: "cloud-01",
+    title: "cloud-01",
+    subtitle: "AWS CloudTrail",
+    archiveName: "cloud-01-cloudtrail-20260903220000.zip",
+    tree: {
+      "cloudtrail/cloudtrail-01.jsonl": `{"eventVersion":"1.08","userIdentity":{"type":"IAMUser","principalId":"AIDEXAMPLE","arn":"arn:aws:iam::123456789012:user/cbravo","accountId":"123456789012","userName":"cbravo"},"eventTime":"2026-09-03T22:01:11Z","eventSource":"ec2.amazonaws.com","eventName":"RunInstances","awsRegion":"us-east-1","sourceIPAddress":"10.4.2.44","userAgent":"aws-cli/2.15.0","recipientAccountId":"123456789012"}
+{"eventVersion":"1.08","userIdentity":{"type":"IAMUser","principalId":"AIDEXAMPLE","arn":"arn:aws:iam::123456789012:user/cbravo","accountId":"123456789012","userName":"cbravo"},"eventTime":"2026-09-03T22:04:02Z","eventSource":"iam.amazonaws.com","eventName":"CreateAccessKey","awsRegion":"us-east-1","sourceIPAddress":"10.9.8.7","userAgent":"Mozilla/5.0","recipientAccountId":"123456789012"}
+{"eventVersion":"1.08","userIdentity":{"type":"Root","principalId":"123456789012","arn":"arn:aws:iam::123456789012:root","accountId":"123456789012"},"eventTime":"2026-09-03T22:09:55Z","eventSource":"s3.amazonaws.com","eventName":"GetObject","awsRegion":"us-east-1","sourceIPAddress":"10.4.2.18","userAgent":"aws-sdk-go","recipientAccountId":"123456789012"}
+`,
+    },
+  },
+  {
+    id: "disk-01",
+    title: "disk-01",
+    subtitle: "Disk Image (raw)",
+    archiveName: "disk-01.raw",
+    tree: {
+      "disk-01.raw": "raw disk image placeholder (demo: queued for the Linux worker, never parsed here)",
+    },
+  },
+  {
+    id: "mem-01",
+    title: "mem-01",
+    subtitle: "Memory Image",
+    archiveName: "mem-01.mem",
+    tree: {
+      "mem-01.mem": "memory image placeholder (demo: queued for the Linux worker, never parsed here)",
+    },
+  },
 ];

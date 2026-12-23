@@ -82,6 +82,21 @@ export type SysRow = {
   msg: string;
 };
 
+/** Generic row from any other .SYN*DB CSV export (<label>_<table>.csv). */
+export type SynRow = {
+  id: string;
+  sourceDb: string;
+  label: string;
+  table: string;
+  tsEpoch: number | null;
+  tsUtc: string;
+  level: string;
+  username: string;
+  user: string;
+  ip: string;
+  msg: string;
+};
+
 export type HistoryRow = {
   host: string;
   user: string;
@@ -194,10 +209,13 @@ export type PipelineResult = {
   flags: QualityFlag[];
   conn: ConnRow[];
   sys: SysRow[];
+  syn: SynRow[];
   history: HistoryRow[];
   esxi: EsxiHit[];
   linux: LinuxHit[];
   hayabusa: HayabusaHit[];
+  /** Valid cloud records parsed by the cloud_jsonl demo stage (0 otherwise). */
+  cloudRows: number;
   jsonCsvFiles: number;
   recmdNote: string;
   decision: string;

@@ -17,12 +17,14 @@ export function buildDigest(r: Omit<PipelineResult, "digest" | "artifacts" | "st
   const times = [
     ...r.conn.map((c) => c.tsUtc),
     ...r.sys.map((s) => s.tsUtc),
+    ...r.syn.map((s) => s.tsUtc),
     ...r.linux.map((h) => h.tsHint),
     ...r.esxi.map((h) => h.tsHint),
   ].filter(Boolean).sort();
-  const ips = topN([...r.conn.map((c) => c.ip), ...r.linux.map((h) => h.ip)]);
+  const ips = topN([...r.conn.map((c) => c.ip), ...r.syn.map((s) => s.ip), ...r.linux.map((h) => h.ip)]);
   const users = topN([
     ...r.conn.map((c) => c.user),
+    ...r.syn.map((s) => s.user),
     ...r.history.map((h) => h.user),
     ...r.linux.map((h) => h.user),
     ...r.asset.users.map((u) => u.name),
@@ -32,6 +34,7 @@ export function buildDigest(r: Omit<PipelineResult, "digest" | "artifacts" | "st
   ];
   if (r.linux.length) narrative.push(`${r.linux.length} Linux/Unix IR hits across auth, syslog, audit, web.`);
   if (r.conn.length) narrative.push(`${r.conn.length} Synology connection rows (.SYNOCONNDB).`);
+  if (r.syn.length) narrative.push(`${r.syn.length} generic Synology rows (.SYN*DB CSV exports).`);
   if (r.history.length) narrative.push(`${r.history.length} shell history lines (ash/bash/zsh/csh).`);
   if (r.esxi.length) narrative.push(`${r.esxi.length} ESXi signal hits.`);
   if (r.hayabusa.length) narrative.push(`${r.hayabusa.length} Hayabusa rules on the Windows collection.`);

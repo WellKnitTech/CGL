@@ -62,5 +62,297 @@
     ],
     "tree": {},
     "kind": "unknown"
+  },
+  {
+    "name": "host1.E01",
+    "paths": [
+      "host1.E01"
+    ],
+    "tree": {},
+    "kind": "disk_image",
+    "single": true,
+    "head": {
+      "host1.E01": "EVF\t\r\n\u00ff\u0000\u0001\u0000\u0001\u0000\u0000"
+    }
+  },
+  {
+    "name": "host2.aff",
+    "paths": [
+      "host2.aff"
+    ],
+    "tree": {},
+    "kind": "disk_image",
+    "single": true,
+    "head": {
+      "host2.aff": "AFF\u0000\u0000\u0000\u0000\u0000"
+    }
+  },
+  {
+    "name": "host3.aff4",
+    "paths": [
+      "host3.aff4"
+    ],
+    "tree": {},
+    "kind": "disk_image",
+    "single": true,
+    "head": {
+      "host3.aff4": "PK\u0003\u0004\u0014\u0000\u0000\u0000"
+    }
+  },
+  {
+    "name": "host4.vhd",
+    "paths": [
+      "host4.vhd"
+    ],
+    "tree": {},
+    "kind": "disk_image",
+    "single": true,
+    "foot": {
+      "host4.vhd": "conectix\u0000\u0000\u0000\u0000"
+    }
+  },
+  {
+    "name": "host5.vhdx",
+    "paths": [
+      "host5.vhdx"
+    ],
+    "tree": {},
+    "kind": "disk_image",
+    "single": true,
+    "head": {
+      "host5.vhdx": "vhdxfile\u0000\u0000\u0000\u0000"
+    }
+  },
+  {
+    "name": "host6.qcow2",
+    "paths": [
+      "host6.qcow2"
+    ],
+    "tree": {},
+    "kind": "disk_image",
+    "single": true,
+    "head": {
+      "host6.qcow2": "QFI\u00fb\u0000\u0000\u0000\u0002"
+    }
+  },
+  {
+    "name": "host7.vdi",
+    "paths": [
+      "host7.vdi"
+    ],
+    "tree": {},
+    "kind": "disk_image",
+    "single": true,
+    "head": {
+      "host7.vdi": "<<< Oracle VM VirtualBox Disk Image >>>\u0000\u0000"
+    }
+  },
+  {
+    "name": "host8.vmdk",
+    "paths": [
+      "host8.vmdk"
+    ],
+    "tree": {},
+    "kind": "disk_image",
+    "single": true,
+    "head": {
+      "host8.vmdk": "KDMV\u0001\u0000\u0000\u0000"
+    }
+  },
+  {
+    "name": "host9.dmg",
+    "paths": [
+      "host9.dmg"
+    ],
+    "tree": {},
+    "kind": "disk_image",
+    "single": true,
+    "foot": {
+      "host9.dmg": "koly\u0000\u0000\u0000\u0004"
+    }
+  },
+  {
+    "name": "host10.raw",
+    "paths": [
+      "host10.raw"
+    ],
+    "tree": {},
+    "kind": "disk_image",
+    "single": true,
+    "head": {
+      "host10.raw": "\u0000\u0000\u0000\u0000"
+    },
+    "flags": [
+      "image_probe_required"
+    ]
+  },
+  {
+    "name": "host11.dd",
+    "paths": [
+      "host11.dd"
+    ],
+    "tree": {},
+    "kind": "disk_image",
+    "single": true,
+    "head": {
+      "host11.dd": "\u0000\u0000\u0000\u0000"
+    },
+    "flags": [
+      "image_probe_required"
+    ]
+  },
+  {
+    "name": "host12.img",
+    "paths": [
+      "host12.img"
+    ],
+    "tree": {},
+    "kind": "disk_image",
+    "single": true,
+    "head": {
+      "host12.img": "\u0000\u0000\u0000\u0000"
+    },
+    "flags": [
+      "image_probe_required"
+    ]
+  },
+  {
+    "name": "win1.mem",
+    "paths": [
+      "win1.mem"
+    ],
+    "tree": {},
+    "kind": "memory_image",
+    "single": true,
+    "head": {
+      "win1.mem": "\u0000\u0000\u0000\u0000"
+    },
+    "flags": [
+      "image_probe_required"
+    ]
+  },
+  {
+    "name": "win2.vmem",
+    "paths": [
+      "win2.vmem"
+    ],
+    "tree": {},
+    "kind": "memory_image",
+    "single": true,
+    "head": {
+      "win2.vmem": "\u0000\u0000\u0000\u0000"
+    },
+    "flags": [
+      "image_probe_required"
+    ]
+  },
+  {
+    "name": "win3.dmp",
+    "paths": [
+      "win3.dmp"
+    ],
+    "tree": {},
+    "kind": "memory_image",
+    "single": true,
+    "head": {
+      "win3.dmp": "PAGE\u0000\u0000\u0000\u0000"
+    }
+  },
+  {
+    "name": "win4.dmp",
+    "paths": [
+      "win4.dmp"
+    ],
+    "tree": {},
+    "kind": "memory_image",
+    "single": true,
+    "head": {
+      "win4.dmp": "\u0000\u0000\u0000\u0000"
+    },
+    "flags": [
+      "image_probe_required"
+    ]
+  },
+  {
+    "name": "linux1.lime",
+    "paths": [
+      "linux1.lime"
+    ],
+    "tree": {},
+    "kind": "memory_image",
+    "single": true,
+    "head": {
+      "linux1.lime": "EMiL\u0001\u0000\u0000\u0000"
+    }
+  },
+  {
+    "name": "offline1.vrz",
+    "paths": [
+      "offline1.vrz"
+    ],
+    "tree": {},
+    "kind": "velo_offline",
+    "single": true,
+    "head": {
+      "offline1.vrz": "PK\u0003\u0004\u0014\u0000\u0000\u0000"
+    }
+  },
+  {
+    "name": "$MFT",
+    "paths": [
+      "$MFT"
+    ],
+    "tree": {},
+    "kind": "velo_files",
+    "single": true
+  },
+  {
+    "name": "System.evtx",
+    "paths": [
+      "System.evtx"
+    ],
+    "tree": {},
+    "kind": "velo_files",
+    "single": true
+  },
+  {
+    "name": "cloudtrail.json",
+    "paths": [
+      "cloudtrail.json"
+    ],
+    "tree": {
+      "cloudtrail.json": "{\"Records\": [{\"eventSource\": \"ec2.amazonaws.com\"}]}"
+    },
+    "kind": "cloud_aws"
+  },
+  {
+    "name": "azure-activity.json",
+    "paths": [
+      "azure-activity.json"
+    ],
+    "tree": {
+      "azure-activity.json": "{\"operationName\": \"Microsoft.Compute/virtualMachines/write\", \"caller\": \"user@example.com\"}"
+    },
+    "kind": "cloud_azure"
+  },
+  {
+    "name": "gcp-logs.json",
+    "paths": [
+      "gcp-logs.json"
+    ],
+    "tree": {
+      "gcp-logs.json": "{\"protoPayload\": {\"methodName\": \"v1.compute.instances.insert\"}}"
+    },
+    "kind": "cloud_gcp"
+  },
+  {
+    "name": "m365-audit.jsonl",
+    "paths": [
+      "m365-audit.jsonl"
+    ],
+    "tree": {
+      "m365-audit.jsonl": "{\"UnifiedAuditLog\": true, \"Operation\": \"UserLoggedIn\"}\n"
+    },
+    "kind": "cloud_m365"
   }
 ]
