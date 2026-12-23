@@ -538,7 +538,7 @@ class PlasoStageFakeTools(unittest.TestCase):
     def test_plaso_psort_failure_no_partial(self):
         bad_psort = self.bindir / "psort"
         bad_psort.write_text("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo psort fake-1.0; exit 0; fi\n"
-                             "echo partial > \"$3\" 2>/dev/null || true\nexit 1\n")
+                             "echo partial > \"$4\" 2>/dev/null || true\nexit 1\n")
         bad_psort.chmod(0o755)
         status, flags = mill.plaso(self.image, self.out / "psortfail", {})
         self.assertEqual((status, flags), ("failed", ["plaso_failed"]))
