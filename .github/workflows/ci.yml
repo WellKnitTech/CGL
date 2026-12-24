@@ -1,5 +1,7 @@
-# npm test includes legacy brand/Grok-PWA fixture failures on this CGL fork;
-# focused suites below stay green while that baseline is reconciled.
+# Full `npm test` is green on main (verified 2026-12-24, S4: 313 tests —
+# scripts + app-data/auth/IRIS/settings + conformance + test:mill), so CI
+# runs the whole suite instead of the old focused subset that existed while
+# legacy brand/Grok-PWA fixtures failed. No tests were deleted to get green.
 name: CGL CI
 
 on:
@@ -39,11 +41,16 @@ jobs:
       - name: Build
         run: npm run build:dev
 
-      - name: Test IRIS and auth integration
-        run: node --experimental-strip-types --test src/lib/app-data/app-data.test.ts src/lib/auth/gate-identity.test.ts src/lib/auth/sign-in-gate.test.ts src/lib/iris/api.test.ts
+      - name: Audit dependencies (fail on critical)
+        run: npm audit --audit-level=critical
 
-      - name: Test collection pipeline
-        run: npm run test:mill
+      - name: Audit dependencies (warn on high)
+        # Non-blocking: surfaces high-severity advisories without failing CI;
+        # Dependabot (S3) owns remediation. Criticals fail above.
+        run: npm audit --audit-level=high || echo "::warning::High-severity advisories present (non-blocking, see Dependabot)"
+
+      - name: Test (full suite)
+        run: npm test
 
       - name: Check Python mill syntax
         run: npm run test:py
