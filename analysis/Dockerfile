@@ -30,7 +30,7 @@ RUN git clone --depth 1 --recursive --branch v2.1.0 \
       https://github.com/simsong/bulk_extractor.git /tmp/bulk_extractor \
  && cd /tmp/bulk_extractor \
  && ./bootstrap.sh \
- && ./configure --disable-shared --without-postgres --without-afflib \
+ && LDFLAGS="-Wl,--push-state" ./configure --disable-shared --without-postgres --without-afflib \
  && make -j"$(nproc)" \
  && make install \
  && strip /usr/local/bin/bulk_extractor \
