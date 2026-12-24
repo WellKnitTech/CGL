@@ -55,8 +55,8 @@ jobs:
       - name: Build
         run: npm run build:dev
 
-      - name: Test collection pipeline
-        run: npm run test:mill
+      - name: Run full test suite
+        run: npm test
 
       - name: Run Python mill tests
         run: python3 -m unittest discover -s public -p 'test_*.py' -v
