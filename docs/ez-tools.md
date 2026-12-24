@@ -29,21 +29,34 @@ Discovery order (`find_ez_tool`): explicit override → `ez_dir` →
 `C:\Program Files\ZimmermanTools`, `C:\KAPE\Modules\bin`, …) →
 `PATH`. Layouts with `net10`/`net472` subfolders are searched.
 
-## SHA256 pinning — read this before trusting an exe
+## SHA256 pinning — fail closed
 
-**Only `Kroll_Batch.reb` is SHA256-pinned in code**
-(`KNOWN_KROLL_BATCH_SHA256` / `UPSTREAM_KROLL_BATCH_SHA256` in
-`ftp_windows.py`, verified on disk and after download). EZ Tool
-exes are located by name only — there is no hash allow-list for
-them yet, so:
+EZ exes are SHA256-pinned before any invocation, mirroring the Kroll
+pattern (`verify_kroll_sha256` in `ftp_win/tools.py`). The pin set is a
+JSON allow-list, `ez-sha256-allowlist.json`, in the tools directory
+(`ez_dir`), or at `config["ez_sha256_allowlist"]` / the
+`allowlist_path` argument. Format — exe basename (case-insensitive) to
+one hex digest or a list of allowed digests (e.g. net10 + net472 builds):
 
-- Record the SHA-256 of every installed exe yourself (e.g.
-  `Get-FileHash`) and re-verify after any reinstall or suite
-  upgrade. Do not run an exe you did not install.
+```json
+{ "MFTECmd.exe": ["<sha256>", "<sha256>"], "PECmd.exe": ["<sha256>"] }
+```
+
+`run_ez_tools` / `run_synology_ez_enrichment` verify the located exe
+against the allow-list before running it. A missing, unreadable, or
+malformed allow-list, an exe with no entry, or a digest not in the entry
+refuses that tool — it is skipped, never executed, and flagged
+`<Tool>_sha256_allowlist_missing` or `<Tool>_sha256_mismatch` (recorded
+in the run's flags and the tool's result entry). Verified digests are
+recorded in each `<Tool>.COMPLETE` marker as `sha256` and returned as
+`ez_sha256` in the run result, alongside `kroll_sha256` on RECmd
+markers.
+
 - The mill never downloads EZ Tools. `--non-interactive` never
   downloads anything; a missing exe is a flag, not a fetch.
-- If you add hash pinning for an exe, mirror the Kroll pattern
-  (`ftp_win/tools.py:verify_kroll_sha256`) and fail closed.
+- Pin every installed exe yourself (e.g. `Get-FileHash`) and re-pin
+  after any reinstall or suite upgrade — an unpinned exe is refused,
+  by design.
 
 ## Registry (as of the 2026.11 suite; flags re-verified 2026-12-23)
 

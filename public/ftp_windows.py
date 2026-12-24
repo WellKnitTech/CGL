@@ -859,8 +859,33 @@ def _ez_run_once(runner, exe: Path, tool, input_path: Path, staging: Path, **ext
                   key=lambda p: str(p).lower())
     return csvs[0] if csvs else None
 
+def _ez_load_allowlist(config, ez_dir, allowlist_path):
+    """Load the EZ SHA256 allow-list; None (fail closed) if missing/invalid."""
+    path = _ez.resolve_ez_allowlist_path(ez_dir=ez_dir, config=config,
+                                         allowlist_path=allowlist_path)
+    if path is None:
+        logging.error("EZ SHA256 allow-list: no path determinable (no ez_dir/config/allowlist_path); refusing all EZ tools")
+        return None
+    allowlist = _ez.load_ez_allowlist(path)
+    if allowlist is None:
+        logging.error(f"EZ SHA256 allow-list missing or invalid at {path}; refusing all EZ tools")
+    return allowlist
+
+
+def _ez_verify_exe(exe, tool_name, allowlist):
+    """Gate one located exe. Returns (ok, digest, flag-or-None)."""
+    ok, digest, reason = _ez.verify_ez_exe(exe, allowlist)
+    if ok:
+        return True, digest, None
+    flag = (f"{tool_name}_sha256_allowlist_missing" if reason == "missing_allowlist"
+            else f"{tool_name}_sha256_mismatch")
+    logging.error(f"EZ SHA256 refusal: {tool_name} exe {exe} refused ({reason}); not executed")
+    return False, digest, flag
+
+
 def run_synology_ez_enrichment(folder, output_root, config=None, *, ez_dir=None,
-                               runner=None, force_reprocess=False) -> dict:
+                               runner=None, force_reprocess=False,
+                               allowlist_path=None) -> dict:
     """DB Browser enrichment for .SYN*DB files in one extracted collection.
 
     Enrichment only: outputs are ``CSVOutput/<collection>/<label>_ez_<table>.csv``
@@ -896,6 +921,16 @@ def run_synology_ez_enrichment(folder, output_root, config=None, *, ez_dir=None,
                 "marker": str(out_dir / f"DB Browser-{_ez.synology_label(db.name)}.COMPLETE"),
                 "message": "exe not found"}
         flags.append("DB Browser_missing")
+        return {"collection": collection, "status": "skipped", "dbs": results, "flags": flags}
+    allowlist = _ez_load_allowlist(config, ez_dir, allowlist_path)
+    verified, digest, refusal = _ez_verify_exe(exe, tool.name, allowlist)
+    if not verified:
+        for db in dbs:
+            results[_ez.synology_label(db.name)] = {
+                "status": "skipped", "output": None,
+                "marker": str(out_dir / f"DB Browser-{_ez.synology_label(db.name)}.COMPLETE"),
+                "message": f"sha256 refusal: {refusal}", "sha256": digest, "verified": False}
+        flags.append(refusal)
         return {"collection": collection, "status": "skipped", "dbs": results, "flags": flags}
     any_success = False
     for db in dbs:
@@ -938,10 +973,10 @@ def run_synology_ez_enrichment(folder, output_root, config=None, *, ez_dir=None,
             results[label] = entry
             continue
         mark_stage_complete(marker, {"stage": f"ez:{tool.name}:synology", "tool": tool.name,
-                                     "exe": str(exe), "db": db.name, "label": label,
+                                     "exe": str(exe), "sha256": digest, "db": db.name, "label": label,
                                      "output": [p.name for p in produced]})
         entry.update(status="success", output=str(out_dir / produced[0].name),
-                     message="completed")
+                     message="completed", sha256=digest, verified=True)
         any_success = True
         results[label] = entry
     if any_success:
@@ -949,11 +984,12 @@ def run_synology_ez_enrichment(folder, output_root, config=None, *, ez_dir=None,
     statuses = {r["status"] for r in results.values()}
     status = "success" if "success" in statuses else (
         "failed" if "failed" in statuses else "skipped")
-    return {"collection": collection, "status": status, "dbs": results, "flags": flags}
+    return {"collection": collection, "status": status, "dbs": results, "flags": flags,
+            "ez_sha256": {tool.name: digest} if verified else {}}
 
 
 def run_ez_tools(folder, output_root, config=None, *, ez_dir=None, tools=None,
-                 runner=None, force_reprocess=False) -> dict:
+                 runner=None, force_reprocess=False, allowlist_path=None) -> dict:
     """Run EZ Tools for one extracted collection, before Hayabusa.
 
     Output: canonical ``CSVOutput/<collection>/<tool>.csv`` plus a per-tool
@@ -980,6 +1016,8 @@ def run_ez_tools(folder, output_root, config=None, *, ez_dir=None, tools=None,
     out_dir.mkdir(parents=True, exist_ok=True)
     results: dict[str, dict] = {}
     flags: list[str] = []
+    ez_sha256: dict[str, str] = {}
+    allowlist = _ez_load_allowlist(config, ez_dir, allowlist_path)
     for tool in tools:
         entry = {"status": "skipped", "output": None, "marker": None, "message": ""}
         marker = out_dir / f"{tool.name}.COMPLETE"
@@ -991,8 +1029,9 @@ def run_ez_tools(folder, output_root, config=None, *, ez_dir=None, tools=None,
             # (config["ez_sql"]) is untouched for non-Synology databases.
             enrich = run_synology_ez_enrichment(
                 folder, output_root, config, ez_dir=ez_dir, runner=runner,
-                force_reprocess=force_reprocess)
+                force_reprocess=force_reprocess, allowlist_path=allowlist_path)
             flags.extend(enrich["flags"])
+            ez_sha256.update(enrich.get("ez_sha256", {}))
             entry.update(status=enrich["status"], message="synology enrichment",
                          synology=enrich["dbs"])
             if enrich["dbs"]:
@@ -1018,6 +1057,14 @@ def run_ez_tools(folder, output_root, config=None, *, ez_dir=None, tools=None,
             flags.append(f"{tool.name}_missing")
             results[tool.name] = entry
             continue
+        verified, digest, refusal = _ez_verify_exe(exe, tool.name, allowlist)
+        if not verified:
+            entry.update(message=f"sha256 refusal: {refusal}", sha256=digest, verified=False)
+            flags.append(refusal)
+            results[tool.name] = entry
+            continue
+        ez_sha256[tool.name] = digest
+        entry.update(sha256=digest, verified=True)
         if tool.name == "DB Browser" and not config.get("ez_sql"):
             entry["message"] = "no SQL script configured"
             results[tool.name] = entry
@@ -1043,10 +1090,11 @@ def run_ez_tools(folder, output_root, config=None, *, ez_dir=None, tools=None,
             results[tool.name] = entry
             continue
         mark_stage_complete(marker, {"stage": f"ez:{tool.name}", "tool": tool.name,
-                                     "exe": str(exe), "output": tool.output_name})
+                                     "exe": str(exe), "sha256": digest, "output": tool.output_name})
         entry.update(status="success", output=str(canonical), message="completed")
         results[tool.name] = entry
-    return {"collection": collection, "tools": results, "flags": flags}
+    return {"collection": collection, "tools": results, "flags": flags,
+            "ez_sha256": ez_sha256}
 
 # =========================
 # DISCOVERY / SELECTION

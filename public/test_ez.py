@@ -1,5 +1,6 @@
 """Registry completeness + find_ez_tool precedence for public/ftp_win/ez.py."""
 import importlib.util
+import json
 import sys
 import tempfile
 import unittest
@@ -123,6 +124,42 @@ class FindEzTool(unittest.TestCase):
                 self.assertEqual(
                     ez.find_ez_tool("PECmd", ez_dir=Path(tmp) / "empty"),
                     Path("C:/bin/PECmd.exe"))
+
+
+class Sha256Allowlist(unittest.TestCase):
+    def _write(self, tmp, name, data: bytes, allowlist) -> Path:
+        exe = Path(tmp) / name
+        exe.write_bytes(data)
+        (Path(tmp) / ez.EZ_ALLOWLIST_FILENAME).write_text(
+            json.dumps(allowlist), encoding="utf-8")
+        return exe
+
+    def test_listed_digest_verifies(self):
+        import hashlib, json  # noqa: F401  (json used in _write)
+        with tempfile.TemporaryDirectory() as tmp:
+            digest = hashlib.sha256(b"fake").hexdigest()
+            exe = self._write(tmp, "MFTECmd.exe", b"fake",
+                              {"MFTECmd.exe": [digest]})
+            allowlist = ez.load_ez_allowlist(Path(tmp) / ez.EZ_ALLOWLIST_FILENAME)
+            self.assertEqual(ez.verify_ez_exe(exe, allowlist), (True, digest, "ok"))
+
+    def test_missing_and_malformed_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(ez.load_ez_allowlist(Path(tmp) / "absent.json"))
+            bad = Path(tmp) / "bad.json"; bad.write_text("[1]", encoding="utf-8")
+            self.assertIsNone(ez.load_ez_allowlist(bad))
+            bad.write_text('{"MFTECmd.exe": ["not-hex"]}', encoding="utf-8")
+            self.assertIsNone(ez.load_ez_allowlist(bad))
+
+    def test_unlisted_and_mismatch(self):
+        import hashlib, json  # noqa: F401
+        with tempfile.TemporaryDirectory() as tmp:
+            other = hashlib.sha256(b"other").hexdigest()
+            exe = self._write(tmp, "MFTECmd.exe", b"fake", {"PECmd.exe": [other]})
+            allowlist = ez.load_ez_allowlist(Path(tmp) / ez.EZ_ALLOWLIST_FILENAME)
+            self.assertEqual(ez.verify_ez_exe(exe, allowlist)[2], "unlisted")
+            exe.write_bytes(b"tampered")
+            self.assertEqual(ez.verify_ez_exe(exe, None), (False, None, "missing_allowlist"))
 
 
 if __name__ == "__main__":
