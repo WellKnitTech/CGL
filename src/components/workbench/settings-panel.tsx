@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { loadSettings, saveSettings } from "@/lib/settings/functions";
@@ -84,21 +84,20 @@ export function SettingsPanel() {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setError(null);
-    try {
-      const next = await loadSettings();
-      setView(next);
-      setForm({ irisBaseUrl: next.iris.baseUrl, irisCaseId: next.iris.caseId, irisApiKey: "" });
-      setCleared(new Set());
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  }, []);
-
+  // Initial load only: state is set after the await, not synchronously in
+  // the effect.
   useEffect(() => {
-    void load();
-  }, [load]);
+    let cancelled = false;
+    void loadSettings()
+      .then((next) => {
+        if (cancelled) return;
+        setView(next);
+        setForm({ irisBaseUrl: next.iris.baseUrl, irisCaseId: next.iris.caseId, irisApiKey: "" });
+        setCleared(new Set());
+      })
+      .catch((e) => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); });
+    return () => { cancelled = true; };
+  }, []);
 
   const set = (key: keyof Form) => (v: string) => {
     setForm((f) => ({ ...f, [key]: v }));

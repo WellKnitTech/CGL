@@ -64,9 +64,16 @@ export function IrisPanel() {
     }
   }, []);
 
+  // Initial load only: state is set after the await, not synchronously in
+  // the effect. Manual refreshes go through `refresh` (with its spinner).
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    let cancelled = false;
+    void loadIrisWorkspace()
+      .then((next) => { if (!cancelled) setWorkspace(next); })
+      .catch((cause) => { if (!cancelled) setError(messageOf(cause)); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, []);
 
   async function create(kind: Kind, values: Record<string, string>): Promise<boolean> {
     setSaving(true);
@@ -206,17 +213,16 @@ function CreateForm({
   const [values, setValues] = useState<Record<string, string>>((): Record<string, string> => kind === "task" ? { task_status_id: defaultStatus } : {});
   const [submitting, setSubmitting] = useState(false);
 
-  useEffect(() => {
-    if (kind === "task" && defaultStatus) {
-      setValues((prev) => prev.task_status_id ? prev : { ...prev, task_status_id: defaultStatus });
-    }
-  }, [kind, defaultStatus]);
-
+  // No syncing effect: the select already falls back to `defaultStatus`
+  // during render, and submit derives it below if the user never touched it.
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setSubmitting(true);
     try {
-      if (await onCreate(kind, values)) setValues(kind === "task" ? { task_status_id: defaultStatus } : {});
+      const effective = kind === "task" && !values.task_status_id && defaultStatus
+        ? { ...values, task_status_id: defaultStatus }
+        : values;
+      if (await onCreate(kind, effective)) setValues(kind === "task" ? { task_status_id: defaultStatus } : {});
     } finally {
       setSubmitting(false);
     }
