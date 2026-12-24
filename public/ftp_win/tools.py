@@ -9,15 +9,19 @@ def file_sha256(path: Path) -> str:
             h.update(chunk)
     return h.hexdigest()
 
-def verify_kroll_sha256(path: Path, allowed) -> bool:
+def verify_file_sha256(path: Path, allowed, label: str = "file") -> bool:
+    """Fail-closed SHA256 check: True only if the digest is in ``allowed``."""
     if not path.is_file():
         return False
     digest = file_sha256(path).lower()
     allowed = {h.lower() for h in allowed}
     if digest not in allowed:
-        logging.error(f"Kroll_Batch.reb SHA256 mismatch for {path}: got {digest}, expected one of {sorted(allowed)}")
+        logging.error(f"{label} SHA256 mismatch for {path}: got {digest}, expected one of {sorted(allowed)}")
         return False
     return True
+
+def verify_kroll_sha256(path: Path, allowed) -> bool:
+    return verify_file_sha256(path, allowed, label="Kroll_Batch.reb")
 
 def get_hayabusa_version(exe_path: Path) -> str:
     try:

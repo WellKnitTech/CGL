@@ -1,5 +1,6 @@
 """EZ runner: fake EZ executables, canonical CSVs, markers, skip/flag rules."""
 import importlib.util
+import json
 import sys
 import tempfile
 import unittest
@@ -69,11 +70,26 @@ class EzRunner(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def _fake_exe(self, name, body=FAKE_EXE):
+    def _pin(self, path):
+        """Record ``path``'s current SHA-256 in the ez_dir allow-list."""
+        import hashlib, json
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        allow = self.ez_dir / ez.EZ_ALLOWLIST_FILENAME
+        data = json.loads(allow.read_text()) if allow.is_file() else {}
+        data[path.name] = [digest]
+        allow.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        return digest
+
+    def _fake_exe(self, name, body=FAKE_EXE, pin=True):
         path = self.ez_dir / name
         path.write_text(body, encoding="utf-8")
         path.chmod(0o755)
+        if pin:
+            self._pin(path)
         return path
+
+    def _unpinned_exe(self, name, body=FAKE_EXE):
+        return self._fake_exe(name, body, pin=False)
 
     def _artifact(self, name, sub="results"):
         p = self.extract / sub / name
@@ -95,6 +111,10 @@ class EzRunner(unittest.TestCase):
         self.assertTrue((self.extract / "_ez" / "MFTECmd" / "MFTECmd.csv").is_file(),
                         "original tool CSV kept in extract tree")
         self.assertEqual(result["flags"], [])
+        self.assertTrue(entry["verified"])
+        self.assertEqual(entry["sha256"], result["ez_sha256"]["MFTECmd"])
+        marker = json.loads((self.out / "host1" / "MFTECmd.COMPLETE").read_text())
+        self.assertEqual(marker["sha256"], entry["sha256"])
 
     def test_missing_exe_flagged_and_skipped(self):
         self._artifact("$MFT")
@@ -224,6 +244,75 @@ class EzRunner(unittest.TestCase):
                  "ez_tools_dir": self.ez_dir}):
             win.run_velo_windows([Path("/s/host1.zip")], {}, Path("cfg.json"), Path("."), cli)
         self.assertTrue(seen["ez"])
+
+
+class EzSha256Pinning(EzRunner):
+    """SHA256 allow-list: fail closed, never execute an unpinned exe."""
+
+    def _boom_runner(self, *_a, **_k):
+        raise AssertionError("refused exe must never be executed")
+
+    def test_unlisted_digest_refused_and_flagged(self):
+        self._unpinned_exe("MFTECmd.exe")  # allow-list exists, no entry for it
+        (self.ez_dir / ez.EZ_ALLOWLIST_FILENAME).write_text(
+            json.dumps({"PECmd.exe": ["0" * 64]}), encoding="utf-8")
+        self._artifact("$MFT")
+        result = win.run_ez_tools(self.extract, self.out, ez_dir=self.ez_dir,
+                                  tools=[ez.get_ez_tool("MFTECmd")],
+                                  runner=self._boom_runner)
+        entry = result["tools"]["MFTECmd"]
+        self.assertEqual(entry["status"], "skipped")
+        self.assertFalse(entry["verified"])
+        self.assertIn("MFTECmd_sha256_mismatch", result["flags"])
+        self.assertFalse((self.out / "host1" / "MFTECmd.csv").exists())
+        self.assertFalse((self.out / "host1" / "MFTECmd.COMPLETE").exists())
+        self.assertNotIn("MFTECmd", result["ez_sha256"])
+
+    def test_tampered_file_refused(self):
+        path = self._fake_exe("MFTECmd.exe")  # pinned, then mutated
+        path.write_bytes(path.read_bytes() + b"# tampered\n")
+        self._artifact("$MFT")
+        result = win.run_ez_tools(self.extract, self.out, ez_dir=self.ez_dir,
+                                  tools=[ez.get_ez_tool("MFTECmd")],
+                                  runner=self._boom_runner)
+        entry = result["tools"]["MFTECmd"]
+        self.assertEqual(entry["status"], "skipped")
+        self.assertIn("MFTECmd_sha256_mismatch", result["flags"])
+        self.assertFalse((self.out / "host1" / "MFTECmd.csv").exists())
+
+    def test_missing_allowlist_file_fails_closed(self):
+        self._fake_exe("MFTECmd.exe")
+        (self.ez_dir / ez.EZ_ALLOWLIST_FILENAME).unlink()  # pin file gone
+        self._artifact("$MFT")
+        result = win.run_ez_tools(self.extract, self.out, ez_dir=self.ez_dir,
+                                  tools=[ez.get_ez_tool("MFTECmd")],
+                                  runner=self._boom_runner)
+        entry = result["tools"]["MFTECmd"]
+        self.assertEqual(entry["status"], "skipped")
+        self.assertIn("MFTECmd_sha256_allowlist_missing", result["flags"])
+        self.assertFalse((self.out / "host1" / "MFTECmd.csv").exists())
+
+    def test_malformed_allowlist_fails_closed(self):
+        self._fake_exe("MFTECmd.exe")
+        (self.ez_dir / ez.EZ_ALLOWLIST_FILENAME).write_text("{not json", encoding="utf-8")
+        self._artifact("$MFT")
+        result = win.run_ez_tools(self.extract, self.out, ez_dir=self.ez_dir,
+                                  tools=[ez.get_ez_tool("MFTECmd")],
+                                  runner=self._boom_runner)
+        self.assertIn("MFTECmd_sha256_allowlist_missing", result["flags"])
+        self.assertEqual(result["tools"]["MFTECmd"]["status"], "skipped")
+
+    def test_synology_unpinned_db_browser_refused(self):
+        self._unpinned_exe("sqlitebrowser.exe", FAKE_DB_BROWSER)
+        (self.ez_dir / ez.EZ_ALLOWLIST_FILENAME).write_text(
+            json.dumps({"MFTECmd.exe": ["0" * 64]}), encoding="utf-8")
+        self._synology_db()
+        result = win.run_ez_tools(self.extract, self.out, ez_dir=self.ez_dir,
+                                  tools=[ez.get_ez_tool("DB Browser")],
+                                  runner=self._boom_runner)
+        self.assertIn("DB Browser_sha256_mismatch", result["flags"])
+        self.assertEqual(result["tools"]["DB Browser"]["status"], "skipped")
+        self.assertFalse((self.out / "host1" / "SYNOCONNDB_ez_logs.csv").exists())
 
 
 if __name__ == "__main__":

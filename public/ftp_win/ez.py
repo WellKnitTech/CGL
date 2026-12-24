@@ -39,6 +39,8 @@ Notes on two non-obvious entries:
 from __future__ import annotations
 
 import fnmatch
+import hashlib
+import json
 import re
 import shutil
 import sqlite3
@@ -133,6 +135,94 @@ EZ_TOOLS: tuple[EzTool, ...] = (
 )
 
 EZ_TOOLS_BY_NAME: dict[str, EzTool] = {tool.name.lower(): tool for tool in EZ_TOOLS}
+
+# ---------------------------------------------------------------------------
+# SHA256 allow-list (fail closed, mirroring the Kroll pattern in tools.py).
+#
+# The mill never executes an EZ exe whose SHA-256 is not pinned. The pin set
+# lives in a JSON file next to the tools directory (default name below), or
+# at a path given by ``allowlist_path`` / ``config["ez_sha256_allowlist"]``.
+# Format: a JSON object mapping an exe basename (case-insensitive) to one
+# SHA-256 hex digest or a list of allowed digests (e.g. net10 + net472
+# builds), e.g. {"MFTECmd.exe": ["<sha256>", "<sha256>"]}. A missing,
+# unreadable, or malformed file, an exe basename with no entry, or a digest
+# not in the entry all refuse execution -- there is no fallback.
+# ---------------------------------------------------------------------------
+
+EZ_ALLOWLIST_FILENAME = "ez-sha256-allowlist.json"
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def ez_exe_sha256(path) -> str | None:
+    """SHA-256 hex digest of ``path``, or None if it cannot be read."""
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+def load_ez_allowlist(path) -> dict[str, frozenset[str]] | None:
+    """Load an allow-list file -> {exe basename (lower): frozenset(digests)}.
+
+    Returns None (fail closed) when the file is missing, unreadable,
+    not a JSON object, or any entry is not a hex SHA-256 / list of them.
+    """
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    allowlist: dict[str, frozenset[str]] = {}
+    for name, value in data.items():
+        digests = [value] if isinstance(value, str) else value
+        if not isinstance(name, str) or not name or not isinstance(digests, list) \
+                or not digests or not all(isinstance(d, str) and _HEX64.match(d.lower())
+                                          for d in digests):
+            return None
+        allowlist[name.lower()] = frozenset(d.lower() for d in digests)
+    return allowlist
+
+
+def resolve_ez_allowlist_path(ez_dir=None, config=None, allowlist_path=None):
+    """Where the allow-list lives: explicit > config > ``<ez_dir>/`` default."""
+    if allowlist_path:
+        return Path(allowlist_path)
+    if config:
+        for key in ("ez_sha256_allowlist", "ez_allowlist"):
+            if config.get(key):
+                return Path(config[key])
+    if ez_dir:
+        return Path(ez_dir) / EZ_ALLOWLIST_FILENAME
+    return None
+
+
+def verify_ez_exe(path, allowlist) -> tuple[bool, str | None, str]:
+    """Check ``path`` against ``allowlist`` (from :func:`load_ez_allowlist`).
+
+    Returns ``(ok, digest, reason)``; reason is one of ``"ok"``,
+    ``"missing_allowlist"`` (no/empty allow-list loaded), ``"not_a_file"``,
+    ``"unreadable"``, ``"unlisted"`` (basename has no entry), or
+    ``"mismatch"`` (digest not in the entry). Anything but ``"ok"`` must
+    refuse execution.
+    """
+    if not allowlist:
+        return False, None, "missing_allowlist"
+    if not Path(path).is_file():
+        return False, None, "not_a_file"
+    digest = ez_exe_sha256(path)
+    if digest is None:
+        return False, None, "unreadable"
+    allowed = allowlist.get(Path(path).name.lower())
+    if allowed is None:
+        return False, digest, "unlisted"
+    if digest not in allowed:
+        return False, digest, "mismatch"
+    return True, digest, "ok"
 
 
 def get_ez_tool(name: str) -> EzTool | None:

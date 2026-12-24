@@ -27,6 +27,8 @@ section as the GitHub Release notes.
   container layer unpacking, or database row content; those formats queue
   or flag instead of parsing (spec §6).
 
+## [5.1.1] - 2026-12-24
+
 ### Security
 
 - **Dependabot alerts cleared (15 → 0 open)** — `vite` 8.3.5 → 8.4.5,
@@ -45,6 +47,13 @@ section as the GitHub Release notes.
   the available PAT returns 403 for those API calls; exact calls and
   manual steps are in `docs/security-tooling-2026-12-24.md`.
 
+- **EZ Tools SHA256 allow-list (fail closed)** — EZ executables run
+  only if their digest is listed in `ez-sha256-allowlist.json`
+  (mirroring the Kroll pattern); unlisted, tampered, missing, or
+  malformed entries refuse with `<Tool>_sha256_mismatch` /
+  `<Tool>_sha256_allowlist_missing`. Verified digests are recorded in
+  `COMPLETE` markers.
+
 ### Fixed
 
 - **CI `npm ci` lockfile sync** — the lockfile was missing the optional
@@ -53,12 +62,42 @@ section as the GitHub Release notes.
   Regenerated the lockfile with npm 10; `npm ci` now passes under both.
 - **Lint** — removed an unused `HayabusaHit` import in `pipeline.ts`;
   lint is 0 errors / 0 warnings.
+- **Release workflow runs the full test suite** — `release.yml` now
+  runs `npm test` instead of `test:mill` only.
+- **AGENTS.md / docs refresh** — removed stale Grok brand-asset
+  residue, corrected the §5 `velo_unzip` status (`unzip_velo_offline`
+  implemented; Plaso cloud jsonl + super-timeline still open), and
+  ignored `.worktrees/` in git and ESLint.
 
 ### Changed
 
 - **CI runs the full test suite** — replaced the focused-subset
   workaround with `npm test` (313 tests: scripts, strip-types, mill),
   and added an `npm audit` gate (fail on critical, warn on high).
+
+### Added
+
+- **Analysis container CI** — the `analysis-container` job builds the
+  `analysis/` image from the repo root and runs `--doctor` at build time
+  and at runtime (`all_present: true`); Dockerfile fixes for
+  bulk_extractor, Plaso (`python3-plaso` + `log2timeline`/`psort`
+  symlinks), `ftp_win/csvio.py`, and trixie's `re2.pc` make the image
+  actually build.
+- **Real ext4 smoke test** — CI builds a partitioned ext4 fixture and
+  runs the real `ftp_linux.py` disk stage in the container, asserting
+  `fls.csv`, `filesystems.csv`, `partitions.csv`, and byte-identical
+  `icat` output. The real run fixed `parse_mmls` / `parse_fls` for real
+  Sleuth Kit output.
+- **Python 3.10 floor CI** — a `python310` job py_compiles the three
+  mills and runs the full Python suite on CPython 3.10.
+
+
+
+### Known limitations closed in 5.1.1
+
+- The `analysis/` Docker image build, real ext4 smoke test, and
+  Python 3.10+ floor — all three were unverified at 5.1.0 and are now
+  covered by CI jobs above.
 
 ## [5.1.0] - 2026-12-23
 
@@ -92,16 +131,8 @@ section as the GitHub Release notes.
 From the v5.1.0 external-tester readiness gate
 (`docs/release-readiness-5.1.0.md`, PASS with recorded limitations):
 
-- The `analysis/` Docker image build and a real ext4 smoke test were
-  not verified (no container daemon available in the test environment);
-  only fake-tool `--doctor` checks were run.
 - `cgl.ps1` / `cgl-open.ps1` were byte-compared against the source
   tree and balance-checked, not executed — no Windows VM or `pwsh`
-  was available.
-- The Python 3.10+ floor was not re-verified; all checks ran on
-  Python 3.14.9.
-- `npm run test` passed on the readiness run (313 tests), but the CI
-  header comment still describes legacy brand/Grok-PWA fixture
-  failures; re-check before the next release. The gated suites
-  (typecheck, lint, `build:dev`, `test:mill`, Python tests,
-  `py_compile`) are what CI enforces.
+  was available. (The analysis-container build, real ext4 smoke, and
+  Python 3.10 floor limitations recorded here were closed in 5.1.1;
+  see the CI header, now updated, for the full-`npm test` status.)
