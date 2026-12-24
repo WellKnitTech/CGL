@@ -58,7 +58,7 @@ jobs:
       - name: Run Python mill tests
         run: python3 -m unittest discover -s public -p 'test_*.py' -v
 
-  python-3.10:
+  python310:
     name: Python 3.10 floor
     runs-on: ubuntu-latest
     steps:
