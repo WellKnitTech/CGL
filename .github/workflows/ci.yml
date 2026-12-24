@@ -128,7 +128,7 @@ jobs:
           python3 analysis/make_ext4_smoke_fixture.py --output "$smoke/src/ext4-smoke.raw"
           python3 - "$smoke/out/ext4-smoke.COMPLETE" <<'PY'
           import json, sys
-          json.dump({"script_version": "5.1.0", "collection": "ext4-smoke",
+          json.dump({"script_version": "5.1.1", "collection": "ext4-smoke",
                      "status": "queued", "kind": "disk_image",
                      "source": "ext4-smoke.raw", "archive": "ext4-smoke.raw",
                      "plan": {"linux": "queued"}, "flags": []},

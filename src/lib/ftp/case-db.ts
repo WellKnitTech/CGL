@@ -32,7 +32,7 @@ export type CaseFile = {
 
 export function emptyCase(paths: MillPaths): CaseFile {
   return {
-    version: "5.1.0",
+    version: "5.1.1",
     kind: "ftp50.case",
     dbPath: paths.dbPath,
     analyst: paths.analyst,
