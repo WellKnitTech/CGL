@@ -7,6 +7,39 @@ section as the GitHub Release notes.
 
 ## [Unreleased]
 
+### Security
+
+- **Dependabot alerts cleared (15 → 0 open)** — `vite` 8.3.5 → 8.4.5,
+  `better-auth` 1.6.30 → 1.7.31 (genericOAuth providers migrated to the
+  first-class `signIn.social` / `signInSocial` API), `zod` 4.5.4 → 4.6.7,
+  plus `npm overrides` for `cross-spawn` 7.1.1 and `semver` 6.3.2 / 7.8.6,
+  and `typescript-eslint` ^8.77.0 (minimatch 11.0.22). `npm audit`:
+  0 vulnerabilities. Verified live 2026-12-24: all 15 S1 alert numbers
+  closed on GitHub, none dismissed (S1 issued no dismiss verdicts).
+- **Security tooling (in-repo)** — Dependabot config (npm, weekly,
+  grouped minor/patch) and a CodeQL workflow (javascript-typescript +
+  python, push/PR + weekly). CodeQL runs green on `main` with 0
+  code-scanning alerts. Secret-scanning / push-protection,
+  Dependabot security updates, private vulnerability reporting, and
+  automated security fixes still require a repo-admin Settings change —
+  the available PAT returns 403 for those API calls; exact calls and
+  manual steps are in `docs/security-tooling-2026-12-24.md`.
+
+### Fixed
+
+- **CI `npm ci` lockfile sync** — the lockfile was missing the optional
+  peer entry `node_modules/nitro/node_modules/lru-cache@11.6.6`
+  (unstorage peer), which npm 12 tolerated but CI's npm rejected.
+  Regenerated the lockfile with npm 10; `npm ci` now passes under both.
+- **Lint** — removed an unused `HayabusaHit` import in `pipeline.ts`;
+  lint is 0 errors / 0 warnings.
+
+### Changed
+
+- **CI runs the full test suite** — replaced the focused-subset
+  workaround with `npm test` (313 tests: scripts, strip-types, mill),
+  and added an `npm audit` gate (fail on critical, warn on high).
+
 ## [5.1.0] - 2026-12-23
 
 ### Added

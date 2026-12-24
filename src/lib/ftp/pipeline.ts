@@ -6,7 +6,7 @@ import { parseEsxi, parseHistory, parseLinuxLogs } from "./linux-logs";
 import { idleStages, planStages } from "./plan";
 import { archiveStem } from "./paths";
 import { parseSynology } from "./synology";
-import type { DemoCase, FileNode, HayabusaHit, PipelineResult, StageId, StageStatus } from "./types";
+import type { DemoCase, FileNode, PipelineResult, StageId, StageStatus } from "./types";
 
 export { idleStages };
 
