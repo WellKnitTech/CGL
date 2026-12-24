@@ -20,6 +20,8 @@ RUN apt-get update \
       qemu-utils=1:10.0.13+ds-0+deb13u1 \
       plaso=20241006-3 \
       build-essential pkg-config autoconf automake libtool \
+      flex libabsl-dev libexpat1-dev libre2-dev libssl-dev \
+      libsqlite3-dev \
       libewf-dev libafflib-dev libfuzzy-dev libpq-dev zlib1g-dev \
  && rm -rf /var/lib/apt/lists/*
 
@@ -33,7 +35,9 @@ RUN git clone --depth 1 --recursive --branch v2.1.0 \
  && make install \
  && strip /usr/local/bin/bulk_extractor \
  && apt-get purge -y --auto-remove build-essential pkg-config autoconf \
-      automake libtool libewf-dev libafflib-dev libfuzzy-dev libpq-dev \
+ automake libtool flex libabsl-dev libexpat1-dev libre2-dev \
+ libssl-dev libsqlite3-dev \
+ libewf-dev libafflib-dev libfuzzy-dev libpq-dev \
       zlib1g-dev git curl \
  && rm -rf /tmp/bulk_extractor /var/lib/apt/lists/*
 
