@@ -2,7 +2,7 @@
 # Debian trixie, pinned. bulk_extractor and volatility3 are not shipped in
 # Debian trixie main, so bulk_extractor builds from the pinned upstream
 # release and volatility3 installs from the pinned PyPI release.
-# Build:  docker build -t cgl-analysis analysis/
+# Build:  docker build -f analysis/Dockerfile -t cgl-analysis .
 # Check:  docker run --rm cgl-analysis python3 /opt/cgl/ftp_linux.py --doctor
 FROM debian:trixie
 
@@ -24,9 +24,10 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # bulk_extractor v2.1.0 (pinned upstream release; no Debian package).
-RUN git clone --depth 1 --branch v2.1.0 \
+RUN git clone --depth 1 --recursive --branch v2.1.0 \
       https://github.com/simsong/bulk_extractor.git /tmp/bulk_extractor \
  && cd /tmp/bulk_extractor \
+ && ./bootstrap.sh \
  && ./configure --disable-shared --without-postgres --without-afflib \
  && make -j"$(nproc)" \
  && make install \
