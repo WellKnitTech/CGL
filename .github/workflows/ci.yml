@@ -57,3 +57,30 @@ jobs:
 
       - name: Run Python mill tests
         run: python3 -m unittest discover -s public -p 'test_*.py' -v
+
+  analysis-container:
+    name: Analysis container
+    runs-on: ubuntu-latest
+    # bulk_extractor builds from source in the Dockerfile, so allow time
+    # beyond a typical checks run. Do not drop pinning or the Dockerfile's
+    # build-time --doctor check to speed this up.
+    timeout-minutes: 60
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build analysis container
+        # The Dockerfile ends with a build-time
+        # `python3 /opt/cgl/ftp_linux.py --doctor`, so a successful build
+        # already proves every pinned tool is present.
+        run: docker build -t cgl-analysis analysis/
+
+      - name: Run --doctor in the built container
+        run: |
+          output="$(docker run --rm cgl-analysis python3 /opt/cgl/ftp_linux.py --doctor)"
+          printf '%s\n' "$output"
+          # docker run exits non-zero if any tool is missing; also assert
+          # the explicit all_present flag in the JSON report.
+          grep -q '"all_present": true' <<<"$output"
