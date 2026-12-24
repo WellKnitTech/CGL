@@ -256,8 +256,7 @@ export function Workbench() {
    * a second browser (or a browser that sat idle through a mill run) in sync —
    * localStorage/BroadcastChannel only ever bridged tabs of one browser.
    */
-  const refreshDiskState = useCallback(async () => {
-    setMillRefreshing(true);
+  const fetchDiskState = useCallback(async () => {
     try {
       const [log, status] = await Promise.all([loadMillReview(), loadMillDiskStatus()]);
       setEvents((prev) => {
@@ -269,16 +268,25 @@ export function Workbench() {
       setMillError(null);
     } catch (e) {
       setMillError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setMillRefreshing(false);
     }
   }, []);
 
+  const refreshDiskState = useCallback(async () => {
+    setMillRefreshing(true);
+    try {
+      await fetchDiskState();
+    } finally {
+      setMillRefreshing(false);
+    }
+  }, [fetchDiskState]);
+
   useEffect(() => {
-    void refreshDiskState();
+    // Initial fetch only: state is set after the await, not synchronously in
+    // the effect. Polls (and manual refreshes) go through `refreshDiskState`.
+    void Promise.resolve().then(fetchDiskState);
     const id = window.setInterval(() => void refreshDiskState(), 30_000);
     return () => window.clearInterval(id);
-  }, [refreshDiskState]);
+  }, [fetchDiskState, refreshDiskState]);
 
   const selfPresence: Presence = {
     seatId: seatA,
