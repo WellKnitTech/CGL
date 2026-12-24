@@ -18,14 +18,18 @@ RUN apt-get update \
       ewf-tools=20140816-1+b1 \
       afflib-tools=3.7.21-1 \
       qemu-utils=1:10.0.13+ds-0+deb13u1 \
-      plaso=20241006-3 \
+      python3-plaso=20241006-3 \
       build-essential pkg-config autoconf automake libtool \
       flex libabsl-dev libexpat1-dev libre2-dev libssl-dev \
       libsqlite3-dev \
       libewf-dev libafflib-dev libfuzzy-dev libpq-dev zlib1g-dev \
+ && ln -s /usr/bin/plaso-log2timeline /usr/local/bin/log2timeline \
+ && ln -s /usr/bin/plaso-psort /usr/local/bin/psort \
  && rm -rf /var/lib/apt/lists/*
 
 # bulk_extractor v2.1.0 (pinned upstream release; no Debian package).
+# Purge build-only packages only (no --auto-remove: runtime libs
+# such as libre2-11/libabsl/libewf2 must stay for bulk_extractor).
 RUN git clone --depth 1 --recursive --branch v2.1.0 \
       https://github.com/simsong/bulk_extractor.git /tmp/bulk_extractor \
  && cd /tmp/bulk_extractor \
@@ -34,7 +38,7 @@ RUN git clone --depth 1 --recursive --branch v2.1.0 \
  && make -j"$(nproc)" \
  && make install \
  && strip /usr/local/bin/bulk_extractor \
- && apt-get purge -y --auto-remove build-essential pkg-config autoconf \
+ && apt-get purge -y build-essential pkg-config autoconf \
  automake libtool flex libabsl-dev libexpat1-dev libre2-dev \
  libssl-dev libsqlite3-dev \
  libewf-dev libafflib-dev libfuzzy-dev libpq-dev \
