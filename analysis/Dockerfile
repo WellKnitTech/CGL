@@ -45,6 +45,8 @@ RUN git clone --depth 1 --recursive --branch v2.1.0 \
 RUN pip3 install --no-cache-dir "volatility3==2.28.2"
 
 COPY public/ftp_linux.py /opt/cgl/ftp_linux.py
+# ftp_linux.py imports ftp_win.csvio from its own directory.
+COPY public/ftp_win/__init__.py public/ftp_win/csvio.py /opt/cgl/ftp_win/
 
 # Smoke check at build time: every doctor tool must be present.
 RUN python3 /opt/cgl/ftp_linux.py --doctor
