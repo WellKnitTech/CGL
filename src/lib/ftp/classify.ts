@@ -30,6 +30,66 @@ const CLOUD_SHAPES: [CollectionKind, string[]][] = [
   ["cloud_m365", ['"UnifiedAuditLog"', '"Operation"']],
 ];
 const extOf = (p: string) => p.slice(p.lastIndexOf(".")).toLowerCase();
+type Flag = { code: string; severity: "info" | "warn" | "gap"; message: string };
+const flag = (code: string, message: string): Flag => ({ code, severity: "gap", message });
+
+// R2 evidence-expansion detection stubs (docs/evidence-expansion-spec.md).
+// Magic first, shape second; parsers are queued, not implemented here.
+function detectNewMagic(probe: string, basename: string, ext: string): { kind: CollectionKind; flags: Flag[] } | null {
+  if (probe.startsWith("\x0a\x0d\x0d\x0a") && probe.slice(8, 12) === "\x1a\x2b\x3c\x4d") return { kind: "network_pcap", flags: [] };
+  if (["\xd4\xc3\xb2\xa1", "\xa1\xb2\xc3\xd4", "\x4d\x3c\xb2\xa1", "\xa1\xb2\x3c\x4d"].some((s) => probe.startsWith(s))) return { kind: "network_pcap", flags: [] };
+  if (probe.startsWith("\x21\x22SD\x42\x43\x00\x00") || probe.startsWith("\x21\x22SD\x42\x43\x00\x01")) return { kind: "email_mailbox", flags: [] };
+  if (probe.startsWith("\xf3\x26\x89\x4e")) return { kind: "email_mailbox", flags: [] };
+  if (probe.startsWith("\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")) return { kind: "email_mailbox", flags: [] };
+  if (probe.startsWith("SQLite format 3\x00")) {
+  // Browser DBs: History/Cookies (Chromium/Edge), places.sqlite /
+  // cookies.sqlite (Firefox), History.db (Safari). Login Data / Web Data /
+  // key4.db are deliberately excluded — they fall through to database.
+  if (["history", "history.db", "cookies", "cookies.sqlite", "places.sqlite"].includes(basename)) return { kind: "browser_artifacts", flags: [flag("probe_required", "SQLite header + browser basename; table probe required before parsing.")] };
+    if (basename === "manifest.db" || SYN.has(basename) || (basename.replace(/^\./, "").startsWith("syn") && basename.replace(/^\./, "").endsWith("db"))) return null; // iOS pair / Synology claim it
+    return { kind: "database", flags: [flag("probe_required", "Generic SQLite; schema probe required before parsing.")] };
+  }
+  if (probe.startsWith("ANDROID BACKUP\n")) {
+    return { kind: "mobile_backup", flags: probe.includes("AES-256") ? [flag("encrypted_backup", "Encrypted Android backup; flag only, do not decrypt.")] : [] };
+  }
+  if (ext === ".ipfix" && probe.startsWith("\x00\x0a")) return { kind: "network_flow", flags: [] };
+  if (ext === ".nfcapd" && (probe.startsWith("\x00\x05") || probe.startsWith("\x00\x09"))) return { kind: "network_flow", flags: [] };
+  return null;
+}
+function detectNewShape(content: string): CollectionKind | null {
+  const first = content.split("\n");
+  const firstLine = first[0] ?? "";
+  // Identity CSV exports: header shape wins over cloud_* CSV headers.
+  if (firstLine.includes(",") && !firstLine.trimStart().startsWith("{") && !firstLine.trimStart().startsWith("[")) {
+    const low = firstLine.toLowerCase();
+    if ((low.includes("eventtype") && low.includes("published") && low.includes("actor"))
+      || (low.includes("activitydisplayname") && low.includes("initiatedby"))
+      || (low.includes("time") && low.includes("actor") && low.includes("events"))) return "identity_logs";
+  }
+  if (content.includes("#separator") && content.includes("#fields")) return "zeek";
+  if (content.includes('"x-zeek"')) return "zeek";
+  if (/^[2345] \S+ \S+ \S+ \S+ \d+ \d+ \d+ \d+ \d+ \d+ \d+ (ACCEPT|REJECT|OK|NODATA)/.test(firstLine)) return "network_flow";
+  if (firstLine.startsWith("From:") && content.includes("Subject:")) return "email_mailbox";
+  if (firstLine.startsWith("From ")) return "email_mailbox";
+  if (content.includes('"eventType"') && content.includes('"published"') && content.includes('"actor"')) return "identity_logs";
+  if (content.includes('"actor"') && content.includes('"events"') && content.includes('"time"')) return "identity_logs";
+  if (content.includes('"initiatedBy"') && content.includes('"operationName"')) return "identity_logs";
+  if (firstLine.startsWith("-- MySQL dump") || firstLine.startsWith("-- PostgreSQL database dump")) return "database";
+  const firstNonEmpty = first.find((l) => l.trim()) ?? "";
+  if (firstNonEmpty.startsWith("CREATE TABLE")) return "database";
+  return null;
+}
+function detectNewPaths(paths: string[], tree: Record<string, string>): { kind: CollectionKind; flags: Flag[] } | null {
+  const base = (p: string) => p.split("/").pop() ?? "";
+  if (paths.some((p) => base(p) === "manifest.db") && paths.some((p) => base(p) === "info.plist")) {
+    const plist = Object.entries(tree).find(([p]) => base(p.toLowerCase()) === "manifest.plist")?.[1] ?? "";
+    return { kind: "mobile_backup", flags: plist.includes("IsEncrypted") && plist.includes("<true/>") ? [flag("encrypted_backup", "Encrypted iOS backup; flag only, do not decrypt.")] : [] };
+  }
+  if (paths.some((p) => base(p) === "oci-layout") && paths.some((p) => base(p) === "index.json")) return { kind: "container_image", flags: [] };
+  const manifest = Object.entries(tree).find(([p]) => p.replace(/\\/g, "/").toLowerCase() === "manifest.json")?.[1] ?? "";
+  if (manifest.includes('"Config"') && manifest.includes('"RepoTags"')) return { kind: "container_image", flags: [] };
+  return null;
+}
 
 export function classifyCollection(
   files: FileNode[],
@@ -49,6 +109,18 @@ export function classifyCollection(
   for (const p of paths) {
     const ext = extOf(p);
     const probe = headLc[p] ?? headLc[p.split("/").pop() ?? ""];
+    const hasVeloPaths = paths.some((q) => q.includes("/results/") && q.endsWith(".json")) || paths.some((q) => q.endsWith("collection.json"));
+    if (probe !== undefined && !hasVeloPaths) {
+      const hit = detectNewMagic(probe, p.split("/").pop() ?? "", ext);
+      if (hit) return hit;
+    }
+    if (!hasVeloPaths) {
+      if ((ext === ".pcap" || ext === ".pcapng") && !(probe !== undefined && detectNewMagic(probe, p.split("/").pop() ?? "", ext))) return { kind: "network_pcap", flags: [flag("pcap_probe_required", "Capture extension only; header probe required.")] };
+      if (ext === ".ab" && !(probe !== undefined && probe.startsWith("ANDROID BACKUP\n"))) return { kind: "mobile_backup", flags: [flag("probe_required", "Android backup extension only; header probe required.")] };
+      if ([".pst", ".ost", ".msg", ".edb"].includes(ext) && !(probe !== undefined && detectNewMagic(probe, p.split("/").pop() ?? "", ext))) return { kind: "email_mailbox", flags: [flag("probe_required", "Mailbox extension only; magic probe required.")] };
+      if ((ext === ".ipfix" || ext === ".nfcapd") && !(probe !== undefined && detectNewMagic(probe, p.split("/").pop() ?? "", ext))) return { kind: "network_flow", flags: [flag("probe_required", "Flow extension only; header probe required.")] };
+      if ((ext === ".db" || ext === ".sqlite" || ext === ".db3") && probe !== undefined && !probe.startsWith("SQLite format 3\x00")) return { kind: "database", flags: [flag("encrypted_database", "Database header mismatch; encrypted or unparseable, do not decrypt.")] };
+    }
     if (probe !== undefined) {
       for (const [e, [sig, kind]] of Object.entries(MAGIC)) {
         if (sig === "PK\x03\x04" && e !== ext) continue; // ZIP-container sigs are ext-gated
@@ -112,6 +184,21 @@ export function classifyCollection(
   else if (paths.some((p) => /\.(evtx|reg|lnk|prefetch)$/.test(p) || ["$mft", "ntuser.dat", "sam", "security", "software", "system", "default", "user.dat"].includes(p.split("/").pop() ?? "") || p.includes("/windows/system32/"))) {
     kind = "velo_files";
   } else {
+    // R2 evidence-expansion: magic from tree content (demo trees carry the
+    // file's leading bytes as text; head/foot probes cover real files),
+    // then path pairs, then shape markers (identity before cloud shapes
+    // so initiatedBy wins over cloud_azure).
+    for (const [p, content] of Object.entries(tree)) {
+      const hit = detectNewMagic(content, (p.split("/").pop() ?? "").toLowerCase(), extOf(p));
+      if (hit) return hit;
+    }
+    const newHit = detectNewPaths(paths, tree);
+    if (newHit) return newHit;
+    for (const [p, content] of Object.entries(tree)) {
+      const hit = detectNewShape(content);
+      if (hit) return { kind: hit, flags: [] };
+    }
+    if (paths.some((p) => p.endsWith(".sql"))) return { kind: "database", flags: [flag("probe_required", "SQL dump extension only; header probe required.")] };
     // Cloud logs: shape (JSON envelope markers in tree content), not extension.
     // CloudTrail JSONL has no "Records" envelope: eventSource+eventName
     // identifies it (mirrors _detect_from_text in public/ftp_5_0.py).

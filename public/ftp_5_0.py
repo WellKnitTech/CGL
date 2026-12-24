@@ -27,7 +27,7 @@ import sys
 import tarfile
 import zipfile
 import zlib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 try:
@@ -50,6 +50,10 @@ RAW_WIN_SUFFIXES = (".evtx", ".reg", ".lnk", ".prefetch")
 RAW_WIN_BASENAMES = {"$mft", "ntuser.dat", "sam", "security", "software", "system", "default", "user.dat"}
 UAC_STAGES = ("synology_sqlite", "esxi_logs", "linux_common", "linux_logs")
 CORE = ("extract", "classify", "digest")
+
+# Browser SQLite basenames (lowercase). Header-gated everywhere; Login Data,
+# Web Data and key4.db are intentionally absent (never parsed by this stage).
+BROWSER_BASENAMES = frozenset({"history", "history.db", "cookies", "cookies.sqlite", "places.sqlite"})
 
 SYN_DB_BASENAMES = {
     ".synoconndb": "SYNOCONNDB",
@@ -106,12 +110,45 @@ SKIP_USERS = {
 WIN_BAD = re.compile(r'[<>:"|?*]')
 
 
-def plan_stages(kind: str) -> dict[str, str]:
+def plan_stages(kind: str, *, format: str | None = None) -> dict[str, str]:
     plan = {s: "skip" for s in CORE + WINDOWS_STAGES + UAC_STAGES + NEW_STAGES
-            + ("image_probe", "sleuth_kit", "volatility", "plaso_timeline", "cloud_jsonl", "linux")}
+            + ("image_probe", "sleuth_kit", "volatility", "plaso_timeline", "cloud_jsonl", "linux")
+            + ("pcap_summary", "flow_parse", "zeek_parse", "email_parse", "browser_sqlite",
+               "mobile_parse", "identity_logs", "container_inventory", "database_dump",
+               "network_logs")}
     for s in CORE:
         plan[s] = "run"
-    if kind == "disk_image":
+    # R2 evidence-expansion stubs: classify+digest only; own stage queued.
+    _evidence_stage = {
+        "network_pcap": "pcap_summary", "network_flow": "flow_parse", "zeek": "zeek_parse",
+        "email_mailbox": "email_parse", "browser_artifacts": "browser_sqlite",
+        "mobile_backup": "mobile_parse",
+        "container_image": "container_inventory", "database": "database_dump",
+    }
+    if kind in ("network_flow", "zeek"):
+        # I2: stdlib flow/zeek parse runs on the Windows mill via the
+        # shared network_logs stage. No Windows/UAC/EZ/cloud stage runs.
+        plan["network_logs"] = "run"
+    elif kind == "browser_artifacts":
+        # I4: stdlib sqlite3 parser runs on the Windows mill (read-only copy,
+        # allowlisted tables only). No Windows/UAC/EZ/cloud stage runs.
+        plan["browser_sqlite"] = "run"
+    elif kind == "email_mailbox":
+        # I3: stdlib email parse runs on the mill for .mbox/.eml; binary
+        # PST/OST/EDB/MSG files are queued per-file by parse_email_*.
+        plan["email_parse"] = "run"
+    elif kind == "database" and format == "sql_dump":
+        # I8: SQL dumps are queued (row content is worker/analyst-gated);
+        # the mill only names CREATE TABLEs. SQLite runs on the mill.
+        plan["database_dump"] = "queued"
+    elif kind == "identity_logs":
+        # I6: stdlib JSON/JSONL/CSV parser runs on the Windows mill.
+        plan["identity_logs"] = "run"
+    elif kind == "database":
+        plan["database_dump"] = "run"
+    elif kind in _evidence_stage:
+        plan[_evidence_stage[kind]] = "queued"
+    elif kind == "disk_image":
         for s in ("image_probe", "sleuth_kit", "plaso_timeline", "linux"):
             plan[s] = "queued"
     elif kind == "memory_image":
@@ -216,6 +253,8 @@ def _read_cloud_head(path: Path) -> bytes:
 
 
 def _detect_from_record(rec: dict) -> str | None:
+    if "initiatedBy" in rec and "operationName" in rec:
+        return None  # Entra directory audit -> identity_logs, not cloud_azure
     if "protoPayload" in rec:
         return "cloud_gcp"
     if "Records" in rec or ("eventSource" in rec and "eventName" in rec):
@@ -246,6 +285,8 @@ def _detect_from_text(text: str) -> str | None:
             return "cloud_m365"
         if "timestamp" in low and "methodname" in low:
             return "cloud_gcp"
+    if _identity_provider_from_text(text):
+        return None  # identity_logs wins over cloud_* shapes
     if '"protoPayload"' in text:
         return "cloud_gcp"
     if '"Records"' in text and ('"eventSource"' in text or '"eventName"' in text):
@@ -531,6 +572,448 @@ def parse_cloud(source: Path, out_dir: Path | None = None) -> tuple[list[dict], 
 
 
 
+# --- identity_logs (I6): Okta / Google Workspace / Entra directory audit ---
+# Shape detection only (first 64 KiB, like cloud); stdlib JSON/JSONL/CSV
+# parse runs on the Windows mill. Identity shapes win over cloud_* shapes:
+# initiatedBy+operationName is Entra directory audit, not cloud_azure
+# (operationName+caller alone stays cloud_azure).
+IDENTITY_FIELDS = ("collection", "source_file", "sha256", "ts", "actor",
+                   "action", "target", "ip", "result", "source", "detail")
+IDENTITY_DETAIL_CAP = 4 * 1024
+_SECRET_KEY_RE = re.compile(
+    r"(?i)(token|secret|password|passwd|api[_-]?key|access[_-]?key|"
+    r"authorization|credential|private[_-]?key|client[_-]?secret|"
+    r"session[_-]?id|refresh[_-]?token|access[_-]?token)")
+_SECRET_VALUE_RE = re.compile(
+    r"(?i)\b(Bearer\s+\S+|(?:access_token|refresh_token|api_key|secret|password)"
+    r"\s*[:=]\s*\"?[^\s\",}]+)")
+
+
+def _redact(v):
+    if isinstance(v, dict):
+        return {k: ("[REDACTED]" if _SECRET_KEY_RE.search(str(k)) else _redact(x))
+                for k, x in v.items()}
+    if isinstance(v, list):
+        return [_redact(x) for x in v]
+    return v
+
+
+def _identity_detail(remaining: dict) -> str:
+    try:
+        text = json.dumps(_redact(remaining), sort_keys=True, default=str, ensure_ascii=False)
+    except (TypeError, ValueError):
+        text = str(remaining)
+    return _SECRET_VALUE_RE.sub("[REDACTED]", text)[:IDENTITY_DETAIL_CAP]
+
+
+def _identity_row(collection, source_file, sha256, fields, detail_src, used, source):
+    return {
+        "collection": collection, "source_file": source_file, "sha256": sha256,
+        "ts": _str(fields.get("ts")), "actor": _str(fields.get("actor")),
+        "action": _str(fields.get("action")), "target": _str(fields.get("target")),
+        "ip": _str(fields.get("ip")), "result": _str(fields.get("result")),
+        "source": source,
+        "detail": _identity_detail({k: v for k, v in detail_src.items() if k not in used}),
+    }
+
+
+def _first_target(rec: dict):
+    targets = rec.get("target")
+    if isinstance(targets, list) and targets and isinstance(targets[0], dict):
+        return targets[0].get("id") or targets[0].get("displayName") or ""
+    if isinstance(targets, dict):
+        return targets.get("id") or targets.get("displayName") or ""
+    return ""
+
+
+def _normalize_okta(rec: dict, prov) -> dict:
+    actor = rec.get("actor") or {}
+    client = rec.get("client") or {}
+    outcome = rec.get("outcome") or {}
+    return _identity_row(*prov, {
+        "ts": rec.get("published"), "actor": actor.get("id") or actor.get("displayName") or actor.get("alternateId"),
+        "action": rec.get("eventType"), "target": _first_target(rec),
+        "ip": client.get("ipAddress"), "result": outcome.get("result"),
+    }, rec, {"published", "eventType", "actor", "target", "client", "outcome"}, "okta")
+
+
+def _workspace_event(rec: dict, prov) -> dict | None:
+    events = rec.get("events")
+    if not isinstance(events, list) or not events or not isinstance(events[0], dict):
+        return None
+    ev = events[0]
+    actor = rec.get("actor") or {}
+    resource = rec.get("resource") or {}
+    ip = ""
+    for param in ev.get("parameters") or []:
+        if isinstance(param, dict) and param.get("name") == "ipAddress":
+            ip = param.get("value") or ""
+    return _identity_row(*prov, {
+        "ts": rec.get("time"), "actor": actor.get("email") or actor.get("uniqueId"),
+        "action": ev.get("type") or ev.get("name"),
+        "target": resource.get("id") or resource.get("type") or "",
+        "ip": ip or rec.get("ipAddress"), "result": ev.get("result") or rec.get("result"),
+    }, rec, {"time", "actor", "events", "resource", "ipAddress", "result"}, "google_workspace")
+
+
+def _normalize_entra_audit(rec: dict, prov) -> dict:
+    initiated = rec.get("initiatedBy") or {}
+    user = initiated.get("user") or {}
+    app = initiated.get("app") or {}
+    targets = rec.get("targetResources") or []
+    target = ""
+    if isinstance(targets, list) and targets and isinstance(targets[0], dict):
+        target = (targets[0].get("userPrincipalName") or targets[0].get("id")
+                  or targets[0].get("type") or "")
+    return _identity_row(*prov, {
+        "ts": rec.get("activityDateTime") or rec.get("time"),
+        "actor": user.get("userPrincipalName") or user.get("id") or app.get("displayName") or app.get("appId"),
+        "action": rec.get("activityDisplayName") or rec.get("operationName"),
+        "target": target, "ip": rec.get("ipAddress") or initiated.get("ipAddress"),
+        "result": rec.get("result"),
+    }, rec, {"activityDateTime", "time", "activityDisplayName", "operationName",
+             "initiatedBy", "targetResources", "ipAddress", "result"}, "entra")
+
+
+def _identity_provider_from_record(rec) -> str | None:
+    if not isinstance(rec, dict):
+        return None
+    if "eventType" in rec and "published" in rec and "actor" in rec:
+        return "okta"
+    if "initiatedBy" in rec and "operationName" in rec:
+        return "entra"
+    if "actor" in rec and "events" in rec and "time" in rec:
+        return "google_workspace"
+    return None
+
+
+def _identity_provider_from_csv_header(header: str) -> str | None:
+    low = header.lower()
+    if "eventtype" in low and "published" in low and "actor" in low:
+        return "okta"
+    if "activitydisplayname" in low and "initiatedby" in low:
+        return "entra"
+    if "time" in low and "actor" in low and "events" in low:
+        return "google_workspace"
+    return None
+
+
+def _identity_provider_from_text(text: str) -> str | None:
+    if not text.strip():
+        return None
+    first = text.splitlines()[0] if text.splitlines() else ""
+    if "," in first and not first.lstrip().startswith(("{", "[")):
+        return _identity_provider_from_csv_header(first)
+    if '"eventType"' in text and '"published"' in text and '"actor"' in text:
+        return "okta"
+    if '"initiatedBy"' in text and '"operationName"' in text:
+        return "entra"
+    if '"actor"' in text and '"events"' in text and '"time"' in text:
+        return "google_workspace"
+    return None
+
+
+def identity_detect(source, first_record=None) -> str | None:
+    """Return "identity_logs" when the head matches an identity shape, else None."""
+    head: bytes = b""
+    if isinstance(source, (bytes, bytearray)):
+        head = _cloud_head_bytes(bytes(source))
+    elif isinstance(source, (str, Path)):
+        p = Path(source)
+        head = _read_cloud_head(p) if p.is_file() else _cloud_head_bytes(str(source).encode("utf-8", errors="replace"))
+    if head and _identity_provider_from_text(head.decode("utf-8", errors="replace")):
+        return "identity_logs"
+    if isinstance(first_record, dict) and _identity_provider_from_record(first_record):
+        return "identity_logs"
+    return None
+
+
+def _parse_identity_json(text: str, prov) -> tuple[list[dict], bool]:
+    records: list = []
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        bad_line = False
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                records.append(json.loads(line))
+            except json.JSONDecodeError:
+                bad_line = True
+        if bad_line:
+            _bad_line = True
+        else:
+            _bad_line = False
+    else:
+        _bad_line = False
+        if isinstance(parsed, list):
+            records = parsed
+        elif isinstance(parsed, dict):
+            records = [parsed]
+        else:
+            return [], True
+    rows, bad = [], _bad_line
+    for rec in records:
+        provider = _identity_provider_from_record(rec)
+        if provider == "okta":
+            rows.append(_normalize_okta(rec, prov))
+        elif provider == "entra":
+            rows.append(_normalize_entra_audit(rec, prov))
+        elif provider == "google_workspace":
+            row = _workspace_event(rec, prov)
+            if row is None:
+                bad = True
+            else:
+                rows.append(row)
+        else:
+            bad = True
+    return rows, bad or not records
+
+
+def _parse_identity_csv(text: str, prov) -> tuple[list[dict], bool]:
+    try:
+        reader = csv.DictReader(text.splitlines())
+        if not reader.fieldnames:
+            return [], True
+        provider = _identity_provider_from_csv_header(",".join(reader.fieldnames))
+    except csv.Error:
+        return [], True
+    if provider is None:
+        return [], True
+    rows = []
+    for raw in reader:
+        if not raw or all(not v for v in raw.values() if v is not None):
+            continue
+        rec = {str(k): v for k, v in raw.items() if k}
+        low = {k.lower(): v for k, v in rec.items()}
+        if provider == "okta":
+            rows.append(_identity_row(*prov, {
+                "ts": low.get("published"), "actor": low.get("actor.id") or low.get("actor"),
+                "action": low.get("eventtype"), "target": low.get("target.id") or low.get("target"),
+                "ip": low.get("client.ipaddress"), "result": low.get("outcome.result"),
+            }, rec, {"published", "eventType", "actor.id", "actor", "target.id", "target",
+                     "client.ipAddress", "outcome.result"}, "okta"))
+        elif provider == "entra":
+            targets = low.get("targetresources") or ""
+            try:
+                parsed_targets = json.loads(targets)
+                target = ""
+                if isinstance(parsed_targets, list) and parsed_targets and isinstance(parsed_targets[0], dict):
+                    target = parsed_targets[0].get("userPrincipalName") or parsed_targets[0].get("id") or ""
+            except (json.JSONDecodeError, TypeError):
+                target = targets
+            rows.append(_identity_row(*prov, {
+                "ts": low.get("activitydatetime"), "actor": low.get("initiatedby.user.userprincipalname")
+                or low.get("initiatedby.app.displayname"),
+                "action": low.get("activitydisplayname") or low.get("operationname"),
+                "target": target, "ip": low.get("ipaddress"), "result": low.get("result"),
+            }, rec, {"activityDateTime", "activityDisplayName", "operationName",
+                     "initiatedBy.user.userPrincipalName", "initiatedBy.app.displayName",
+                     "targetResources", "ipAddress", "result"}, "entra"))
+        else:  # google_workspace
+            rows.append(_identity_row(*prov, {
+                "ts": low.get("time"), "actor": low.get("actor.email") or low.get("actor.uniqueid"),
+                "action": low.get("events.type") or low.get("events.name"),
+                "target": low.get("resource.id") or low.get("resource.type"),
+                "ip": low.get("events.ipaddress") or low.get("ipaddress"),
+                "result": low.get("events.result") or low.get("result"),
+            }, rec, {"time", "actor.email", "actor.uniqueId", "events.type", "events.name",
+                     "resource.id", "resource.type", "events.ipAddress", "ipAddress",
+                     "events.result", "result"}, "google_workspace"))
+    return rows, not rows
+
+
+def _parse_identity_file(path: Path, collection: str) -> tuple[list[dict], list[str]]:
+    try:
+        text = _read_cloud_text(path)
+    except OSError:
+        return [], ["identity_unrecognized"]
+    if not text.strip():
+        return [], ["identity_unrecognized"]
+    try:
+        sha = sha256_file(path)
+    except OSError:
+        sha = ""
+    prov = (collection, path.name, sha)
+    first = text.splitlines()[0] if text.splitlines() else ""
+    is_csv = "," in first and not first.lstrip().startswith(("{", "["))
+    if is_csv or path.suffix.lower() == ".csv" or path.name.lower().endswith((".csv.gz", ".csv.gzip")):
+        rows, bad = _parse_identity_csv(text, prov)
+    else:
+        rows, bad = _parse_identity_json(text, prov)
+    if bad and not rows:
+        return [], ["identity_unrecognized"]
+    return rows, ["identity_malformed"] if bad else []
+
+
+def parse_identity(source: Path, out_dir: Path | None = None, collection: str = "") -> tuple[list[dict], list[str]]:
+    """Parse identity log(s) under `source` (file or tree) into identity_events.csv.
+
+    Writes `<out_dir>/identity_events.csv` when out_dir is given (header always
+    written). Unknown/malformed records flag instead of raising; secrets in
+    detail are redacted and capped. Never runs Hayabusa/RECmd/EZ tools.
+    """
+    rows: list[dict] = []
+    flags: list[str] = []
+    files = [source] if source.is_file() else sorted(
+        p for p in walk_all(source)
+        if p.suffix.lower() in (".json", ".jsonl", ".csv", ".gz") and not p.name.lower().startswith("."))
+    for p in files:
+        try:
+            r, f = _parse_identity_file(p, collection)
+        except Exception as e:  # noqa: BLE001 — unknown format must not crash the mill
+            logging.error("identity parse %s: %s", p, e)
+            r, f = [], ["identity_unrecognized"]
+        rows.extend(r)
+        for flag in f:
+            if flag not in flags:
+                flags.append(flag)
+    if out_dir is not None:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        with open(out_dir / "identity_events.csv", "w", newline="", encoding="utf-8") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(IDENTITY_FIELDS))
+            w.writeheader()
+            w.writerows(rows)
+    return rows, flags
+
+
+# --- database (I8): SQLite schema-only + SQL dump CREATE TABLE names only ---
+# Never executes SQL, never SELECTs row data. SQLite is opened read-only on
+# a copy (with -wal/-shm) so uncheckpointed WAL rows survive; only
+# sqlite_master, PRAGMA table_info and COUNT(*) are queried (allowlist).
+DATABASE_FIELDS = ("collection", "source_file", "sha256", "format", "table_name",
+                   "columns", "column_count", "row_count", "flags")
+SQLITE_HEADER = b"SQLite format 3\x00"
+_CREATE_TABLE_RE = re.compile(
+    r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?"
+    r"(?:\"([^\"]+)\"|`([^`]+)`|\[([^\]]+)\]|([\w$]+))"
+    r"(?:\s*\.\s*(?:\"([^\"]+)\"|`([^`]+)`|\[([^\]]+)\]|([\w$]+)))?",
+    re.I)
+_BROWSER_DB_BASENAMES = {"history", "history.db", "cookies", "cookies.sqlite",
+                         "places.sqlite", "web data", "login data", "key4.db"}
+
+
+def _database_row(collection, source_file, sha256, fmt, table, columns="",
+                  column_count="", row_count="", flags=()):
+    return {"collection": collection, "source_file": source_file, "sha256": sha256,
+            "format": fmt, "table_name": table, "columns": columns,
+            "column_count": column_count, "row_count": row_count,
+            "flags": ";".join(flags)}
+
+
+def _sqlite_schema_rows(db_path: Path, collection: str, sha256: str):
+    """Schema-only rows for one SQLite file; ([], flags) on unreadable/encrypted."""
+    if probe_header(db_path, len(SQLITE_HEADER)) != SQLITE_HEADER:
+        return [], ["encrypted_database"]
+    import tempfile
+    try:
+        with tempfile.TemporaryDirectory(prefix="cgl-db-") as tmp:
+            copied = copy_sqlite_trio(db_path, Path(tmp))
+            conn = sqlite3.connect(sqlite_ro_uri(copied), uri=True)
+            try:
+                conn.execute("PRAGMA query_only = ON")
+                tables = [r[0] for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' "
+                    "AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+                rows = []
+                for table in tables:
+                    cols = [r[1] for r in conn.execute(
+                        f"PRAGMA table_info({_quote_ident(table)})")]
+                    try:
+                        count = conn.execute(
+                            f"SELECT COUNT(*) FROM {_quote_ident(table)}").fetchone()[0]
+                    except sqlite3.Error:
+                        count = ""
+                    rows.append(_database_row(collection, db_path.name, sha256, "sqlite",
+                                              table, ";".join(cols), len(cols), count))
+                return rows, []
+            finally:
+                conn.close()
+    except (sqlite3.Error, OSError) as e:
+        logging.error("database sqlite %s: %s", db_path, e)
+        return [], ["database_unreadable"]
+
+
+def _sql_dump_rows(path: Path, collection: str, sha256: str):
+    """Stream a .sql dump, naming CREATE TABLEs only. Never executes it."""
+    fmt, tables, flags = "sql_dump", [], []
+    try:
+        with open(path, "rb") as fh:
+            # Buffered line iteration streams huge dumps without loading them.
+            for raw in fh:
+                line = raw.decode("utf-8", errors="replace")
+                stripped = line.lstrip()
+                if fmt == "sql_dump":
+                    if stripped.startswith("-- MySQL dump"):
+                        fmt = "mysql"
+                    elif stripped.startswith("-- PostgreSQL database dump"):
+                        fmt = "postgres"
+                for m in _CREATE_TABLE_RE.finditer(line):
+                    # Last non-empty group is the table name (schema-qualified
+                    # forms put it in the second group set).
+                    name = next((g for g in reversed(m.groups()) if g), "")
+                    if name and name not in tables:
+                        tables.append(name)
+    except OSError as e:
+        logging.error("database dump %s: %s", path, e)
+        return [], ["database_unreadable"]
+    if not tables:
+        flags.append("dump_unparsed")
+    return ([_database_row(collection, path.name, sha256, fmt, t, flags=flags)
+             for t in tables], flags)
+
+
+def parse_database(source: Path, out_dir: Path | None = None,
+                   collection: str = "") -> tuple[list[dict], list[str], bool]:
+    """Schema inventory for SQLite files / CREATE TABLE names for .sql dumps.
+
+    Writes <out_dir>/database_tables.csv when out_dir is given. Returns
+    (rows, flags, sql_only) — sql_only is True when every parsed file was a
+    .sql dump, so callers queue the stage instead of reporting ok.
+    """
+    rows, flags, saw_sqlite, saw_sql = [], [], False, False
+    files = [source] if source.is_file() else sorted(walk_all(source), key=lambda q: q.as_posix())
+    for p in files:
+        if p.name.lower().endswith(("-wal", "-shm")):
+            continue
+        if p.suffix.lower() == ".sql":
+            saw_sql = True
+            try:
+                digest = sha256_file(p)
+                r, f = _sql_dump_rows(p, collection, digest)
+            except Exception as e:  # noqa: BLE001 — one bad dump must not crash the mill
+                logging.error("database dump %s: %s", p, e)
+                r, f = [], ["database_unreadable"]
+            rows.extend(r)
+            for flag in f:
+                if flag not in flags:
+                    flags.append(flag)
+        elif p.suffix.lower() in (".db", ".sqlite", ".db3") or probe_header(p, len(SQLITE_HEADER)) == SQLITE_HEADER:
+            if p.name.lower() in _BROWSER_DB_BASENAMES or p.name.lower() == "manifest.db" \
+                    or synology_label(p.name) is not None:
+                continue  # browser / iOS / Synology own these SQLite files
+            saw_sqlite = True
+            try:
+                digest = sha256_file(p)
+                r, f = _sqlite_schema_rows(p, collection, digest)
+            except Exception as e:  # noqa: BLE001
+                logging.error("database sqlite %s: %s", p, e)
+                r, f = [], ["database_unreadable"]
+            rows.extend(r)
+            for flag in f:
+                if flag not in flags:
+                    flags.append(flag)
+    if out_dir is not None:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        with open(out_dir / "database_tables.csv", "w", newline="", encoding="utf-8") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(DATABASE_FIELDS))
+            w.writeheader()
+            w.writerows(rows)
+    return rows, flags, bool(saw_sql and not saw_sqlite)
+
+
 def probe_header(path: Path, n: int = 8192) -> bytes:
     try:
         with open(path, "rb") as f:
@@ -572,13 +1055,263 @@ def probe_file(path: Path) -> tuple[str | None, list[str]]:
         return "memory_image", ["image_probe_required"]
     if suffix == ".vrz":
         return "velo_offline", []
+    # Browser SQLite (History/Cookies/places.sqlite/History.db): header +
+    # basename only. Login Data / Web Data / key4.db stay unconfirmed here.
+    # Android backup: header magic, or extension-only (probe_required).
+    # iOS Manifest.db is claimed by the Manifest.db+Info.plist path pair
+    # in classify_with_flags, never by a lone SQLite header.
+    if head.startswith(b"ANDROID BACKUP\n"):
+        return "mobile_backup", ["encrypted_backup"] if b"AES-256" in head else []
+    if suffix == ".ab":
+        return "mobile_backup", ["probe_required"]
+    if head.startswith(b"SQLite format 3\x00") and Path(path).name.lower() in BROWSER_BASENAMES:
+        return "browser_artifacts", ["probe_required"]
+    # network_pcap: magic first (all 4 pcap magics + pcapng SHB, any
+    # extension), extension-only .pcap/.pcapng flagged. Hash in place;
+    # the Windows mill never extracts or dissects captures.
+    if head.startswith(b"\x0a\x0d\x0d\x0a") and head[8:12] == b"\x1a\x2b\x3c\x4d":
+        return "network_pcap", []
+    if head.startswith((b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4",
+                        b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d")):
+        return "network_pcap", []
+    if suffix in (".pcap", ".pcapng"):
+        return "network_pcap", ["pcap_probe_required"]
     return None, []
+
+
+# --- container_image (I7): tar listing + small-JSON inventory only ----------
+# Never extract layers, never docker-load, never run an image. Layer bytes
+# are never read; only manifest/index/config JSON (<= 1 MiB) is parsed
+# in memory. The Windows mill hashes the tar in place and queues the
+# container_inventory stage; the Linux worker re-runs this inventory.
+CONTAINER_TAR_SUFFIXES = (".tar", ".tar.gz", ".tar.bz2", ".tar.xz", ".tgz")
+CONTAINER_INVENTORY_HEADERS = [
+    "collection", "source_file", "sha256", "layout", "repo_tag", "digest",
+    "media_type", "platform_os", "platform_arch", "config_digest",
+    "layer_digest", "layer_media_type", "layer_size", "created_utc",
+    "labels", "flags",
+]
+_MAX_CONTAINER_JSON = 1_048_576
+
+
+def _norm_member(name: str) -> str:
+    return name.replace("\\", "/").lstrip("./").lower()
+
+
+def _parse_json_bytes(data: bytes):
+    try:
+        return json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        return None
+
+
+def _container_manifests_from_getters(get_json, size_of, names):
+    """Build manifest dicts from get_json(name)/size_of(name) accessors.
+
+    Returns (manifests, flags); each manifest: layout, repo_tag, digest,
+    media_type, platform_os/arch, config_digest, layers, config (dict|None).
+    """
+    flags: list[str] = []
+    manifests = []
+    name_set = {_norm_member(n) for n in names}
+    if "manifest.json" in name_set:
+        doc = get_json("manifest.json")
+        entries = doc if isinstance(doc, list) else [doc] if isinstance(doc, dict) else []
+        for entry in entries:
+            if not isinstance(entry, dict) or "Config" not in entry or "RepoTags" not in entry:
+                continue
+            layers = []
+            for layer_name in entry.get("Layers") or []:
+                if not isinstance(layer_name, str):
+                    continue
+                stem = layer_name.replace("\\", "/").rstrip("/").split("/")[-2] \
+                    if layer_name.replace("\\", "/").rstrip("/").count("/") >= 1 else ""
+                digest = stem if re.fullmatch(r"[0-9a-f]{32,}", stem or "") else ""
+                layers.append({"digest": digest, "media_type": "",
+                               "size": size_of(layer_name)})
+            config = get_json(entry.get("Config")) if isinstance(entry.get("Config"), str) else None
+            manifests.append({
+                "layout": "docker", "repo_tag": (entry.get("RepoTags") or [""])[0] or "",
+                "digest": "", "media_type": "", "platform_os": "", "platform_arch": "",
+                "config_digest": "", "layers": layers,
+                "config": config if isinstance(config, dict) else None,
+            })
+        if manifests:
+            return manifests, flags
+    if "index.json" in name_set and "oci-layout" in name_set:
+        index = get_json("index.json")
+        if isinstance(index, dict) and isinstance(index.get("manifests"), list):
+            for ref in index["manifests"]:
+                if not isinstance(ref, dict):
+                    continue
+                digest = ref.get("digest") or ""
+                platform = ref.get("platform") or {}
+                blob = f"blobs/sha256/{digest.split(':', 1)[-1]}" if ":" in digest else ""
+                doc = get_json(blob) if blob else None
+                layers, config_digest, config = [], "", None
+                if isinstance(doc, dict):
+                    config_digest = (doc.get("config") or {}).get("digest") or ""
+                    layers = [{"digest": (l.get("digest") or ""),
+                               "media_type": l.get("mediaType") or "",
+                               "size": l.get("size") or ""}
+                              for l in doc.get("layers") or [] if isinstance(l, dict)]
+                    if config_digest and ":" in config_digest:
+                        cfg = get_json(f"blobs/sha256/{config_digest.split(':', 1)[-1]}")
+                        config = cfg if isinstance(cfg, dict) else None
+                else:
+                    flags.append("missing_manifest_blob")
+                manifests.append({
+                    "layout": "oci", "repo_tag": "", "digest": digest,
+                    "media_type": ref.get("mediaType") or "",
+                    "platform_os": platform.get("os") or "",
+                    "platform_arch": platform.get("architecture") or "",
+                    "config_digest": config_digest, "layers": layers,
+                    "config": config,
+                })
+            if manifests:
+                return manifests, flags
+    return [], flags
+
+
+def _container_rows(collection, source_file, sha256, manifests, base_flags):
+    rows, seen_layers = [], set()
+    for m in manifests:
+        config = m.get("config") or {}
+        labels = (config.get("config") or {}).get("Labels") or (config.get("config") or {}).get("labels") or {}
+        label_text = ""
+        if isinstance(labels, dict) and labels:
+            label_text = json.dumps(labels, sort_keys=True)[:2048]
+        created = config.get("created") or ""
+        layers = m.get("layers") or []
+        if not layers:
+            rows.append({
+                "collection": collection, "source_file": source_file,
+                         "sha256": sha256, "layout": m["layout"],
+                         "repo_tag": m["repo_tag"], "digest": m["digest"],
+                         "media_type": m["media_type"],
+                         "platform_os": m["platform_os"],
+                         "platform_arch": m["platform_arch"],
+                         "config_digest": m["config_digest"],
+                         "layer_digest": "", "layer_media_type": "", "layer_size": "",
+                         "created_utc": created, "labels": label_text,
+                         "flags": ";".join(base_flags)})
+            continue
+        for layer in layers:
+            layer_flags = list(base_flags)
+            key = (m["repo_tag"], m["digest"], layer.get("digest") or "")
+            if layer.get("digest") and key in seen_layers:
+                layer_flags.append("duplicate_layer")
+            if layer.get("digest"):
+                seen_layers.add(key)
+            if not layer.get("digest"):
+                layer_flags.append("missing_layer_digest")
+            rows.append({
+                "collection": collection, "source_file": source_file,
+                "sha256": sha256, "layout": m["layout"], "repo_tag": m["repo_tag"],
+                "digest": m["digest"], "media_type": m["media_type"],
+                "platform_os": m["platform_os"], "platform_arch": m["platform_arch"],
+                "config_digest": m["config_digest"],
+                "layer_digest": layer.get("digest") or "",
+                "layer_media_type": layer.get("media_type") or "",
+                "layer_size": layer.get("size") or "",
+                "created_utc": created, "labels": label_text,
+                "flags": ";".join(layer_flags),
+            })
+    return rows
+
+
+def probe_container_tar(path: Path):
+    """List-only tar probe: manifest.json+config/layer blobs, or OCI layout."""
+    try:
+        with tarfile.open(path, "r:*") as tar:
+            members = [m for m in tar.getmembers() if m.isfile()]
+    except (tarfile.TarError, OSError, EOFError, ValueError):
+        return None
+    names = {_norm_member(m.name) for m in members}
+    has_layers = any(n.endswith((".tar", ".tar.gz")) or n.startswith("blobs/")
+                     for n in names)
+    if not has_layers:
+        return None
+    if "manifest.json" in names or ("index.json" in names and "oci-layout" in names):
+        return "container_image", []
+    return None
+
+
+def container_inventory(source: Path, collection: str,
+                        sha256: str | None) -> tuple[list[dict], list[str]]:
+    """Inventory a container tar (list-only) or an extracted tree, in place."""
+    if source.is_file():
+        try:
+            tar = tarfile.open(source, "r:*")
+        except (tarfile.TarError, OSError, EOFError, ValueError):
+            return [], ["container_tar_unreadable"]
+        with tar:
+            try:
+                members = [m for m in tar.getmembers() if m.isfile()]
+            except (tarfile.TarError, OSError, EOFError, ValueError):
+                return [], ["container_tar_unreadable"]
+            by_name = {_norm_member(m.name): m for m in members}
+
+            def get_json(name):
+                if not isinstance(name, str):
+                    return None
+                member = by_name.get(_norm_member(name))
+                if member is None or member.size > _MAX_CONTAINER_JSON:
+                    return None
+                try:
+                    f = tar.extractfile(member)
+                    if f is None:
+                        return None
+                    with f:
+                        return _parse_json_bytes(f.read(_MAX_CONTAINER_JSON + 1))
+                except (tarfile.TarError, OSError, EOFError, ValueError):
+                    return None
+
+            def size_of(name):
+                member = by_name.get(_norm_member(name)) if isinstance(name, str) else None
+                return member.size if member is not None else ""
+            manifests, flags = _container_manifests_from_getters(
+                get_json, size_of, list(by_name))
+        return _container_rows(collection, source.name, sha256 or "", manifests, flags), flags
+    # Extracted tree: read manifest/index/config in place, stat layer sizes.
+    files = sorted(walk_all(source), key=lambda p: p.as_posix()) if source.is_dir() else []
+    rel = {p.relative_to(source).as_posix().lower(): p for p in files}
+
+    def get_json(name):
+        if not isinstance(name, str):
+            return None
+        p = rel.get(_norm_member(name))
+        if p is None or p.stat().st_size > _MAX_CONTAINER_JSON:
+            return None
+        try:
+            return _parse_json_bytes(p.read_bytes())
+        except OSError:
+            return None
+
+    def size_of(name):
+        p = rel.get(_norm_member(name)) if isinstance(name, str) else None
+        try:
+            return p.stat().st_size if p is not None else ""
+        except OSError:
+            return ""
+    manifests, flags = _container_manifests_from_getters(get_json, size_of, list(rel))
+    return _container_rows(collection, source.name, sha256 or "", manifests, flags), flags
+
+
+def write_container_inventory(path: Path, rows: list[dict]) -> None:
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=CONTAINER_INVENTORY_HEADERS)
+        w.writeheader()
+        for row in rows:
+            w.writerow({k: row.get(k, "") for k in CONTAINER_INVENTORY_HEADERS})
 
 
 LOOSE_SUFFIXES = frozenset({
     ".e01", ".ex01", ".aff", ".aff4", ".vhd", ".vhdx", ".vmdk", ".qcow2",
     ".vdi", ".dmg", ".raw", ".dd", ".img", ".mem", ".dmp", ".lime", ".vmem",
-    ".vrz", ".json", ".jsonl", ".json.gz", ".csv", ".gz",
+    ".vrz", ".json", ".jsonl", ".json.gz", ".csv", ".gz", ".tar", ".tgz",
+    ".db", ".sqlite", ".db3", ".sql", ".mbox", ".eml", ".pst", ".ost",
+    ".edb", ".msg", ".pcap", ".pcapng", ".ab",
 })
 CLOUD_DIR_RE = re.compile(r"aws|azure|gcp|cloudtrail|entra|m365|cloud", re.I)
 
@@ -599,9 +1332,59 @@ def classify_loose_file(path: Path) -> tuple[str | None, list[str]]:
     if kind:
         return kind, flags
     suffixes = "".join(path.suffixes).lower()
-    if suffixes in (".json", ".jsonl", ".json.gz"):
+    if suffixes in CONTAINER_TAR_SUFFIXES:
+        hit = probe_container_tar(path)
+        if hit:
+            return hit
+    if suffixes in (".db", ".sqlite", ".db3"):
+        if path.name.lower() in BROWSER_BASENAMES:
+            if probe_header(path, len(SQLITE_HEADER)) == SQLITE_HEADER:
+                return "browser_artifacts", ["probe_required"]
+            return None, []
+        if path.name.lower() in _BROWSER_DB_BASENAMES or path.name.lower() == "manifest.db" \
+                or synology_label(path.name) is not None:
+            return None, []
+        hit = _detect_new_magic(probe_header(path), path.name.lower(), suffixes)
+        if hit:
+            return hit
+        return "database", ["encrypted_database"]  # header mismatch: never decrypt
+    if suffixes in (".mbox", ".eml", ".pst", ".ost", ".edb", ".msg"):
+        # Email mailbox: binary magic beats extension; .mbox/.eml by shape;
+        # extension-only binary formats are probe_required (queued, not parsed).
+        hit = _detect_new_magic(probe_header(path), path.name.lower(), suffixes)
+        if hit and hit[0] == "email_mailbox":
+            return hit
+        if suffixes in EMAIL_BINARY_SUFFIXES:
+            return "email_mailbox", ["probe_required"]
+        text = probe_header(path).decode("utf-8", errors="replace")
+        first = text.split("\n", 1)[0] if text else ""
+        if first.startswith("From ") or (first.startswith("From:") and "Subject:" in text):
+            return "email_mailbox", []
+    if suffixes == ".sql":
+        head = probe_header(path).decode("utf-8", errors="replace")
+        if _detect_new_shape(head) == "database":
+            return "database", []
+        return "database", ["probe_required"]
+    # I2: loose flow/zeek files (text/CSV/JSON shapes, binary flow magic).
+    _net_head = probe_header(path, 8192)
+    _net_hit = _detect_new_magic(_net_head, path.name.lower(), path.suffix.lower())
+    if _net_hit and _net_hit[0] in ("network_flow", "zeek", "network_pcap"):
+        return _net_hit
+    if path.suffix.lower() in (".ipfix", ".nfcapd"):
+        return "network_flow", ["probe_required"]
+    try:
+        _net_shape = _detect_new_shape(_net_head.decode("utf-8", errors="replace"))
+    except OSError:
+        _net_shape = None
+    if _net_shape in ("network_flow", "zeek"):
+        return _net_shape, []
+    if path.suffix.lower() == ".csv":
+        _first = _net_head.decode("utf-8", errors="replace").splitlines()[:1]
+        if _first and any(a in _first[0].lower() for a in ("srcaddr", "src_ip", "source_ip", "orig_h")):
+            return "network_flow", []
+    if suffixes in (".json", ".jsonl", ".json.gz", ".csv", ".csv.gz"):
         try:
-            if suffixes == ".json.gz":
+            if suffixes.endswith(".gz"):
                 import gzip
                 with gzip.open(path, "rb") as f:
                     head = f.read(8192).decode("utf-8", errors="replace")
@@ -609,9 +1392,11 @@ def classify_loose_file(path: Path) -> tuple[str | None, list[str]]:
                 head = probe_header(path).decode("utf-8", errors="replace")
         except (OSError, EOFError, ValueError):
             return None, []
-        for cloud_kind, markers in CLOUD_SHAPES:
-            if any(m in head for m in markers):
-                return cloud_kind, []
+        if _identity_provider_from_text(head):
+            return "identity_logs", []
+        kind = _detect_from_text(head)
+        if kind:
+            return kind, []
     return None, []
 
 
@@ -744,6 +1529,75 @@ def classify(extract: Path, archive_name: str = "") -> str:
     return classify_with_flags(extract, archive_name)[0]
 
 
+# R2 evidence-expansion detection stubs (docs/evidence-expansion-spec.md).
+# Magic first, shape second; parsers are queued, not implemented here.
+def _detect_new_magic(head: bytes, basename: str, suffix: str):
+    if head.startswith(b"\x0a\x0d\x0d\x0a") and head[8:12] == b"\x1a\x2b\x3c\x4d":
+        return "network_pcap", []
+    if head.startswith((b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4", b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d")):
+        return "network_pcap", []
+    if head.startswith((b"\x21\x22SD\x42\x43\x00\x00", b"\x21\x22SD\x42\x43\x00\x01")):
+        return "email_mailbox", []
+    if head.startswith(b"\xf3\x26\x89\x4e") or head.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+        return "email_mailbox", []
+    if head.startswith(b"SQLite format 3\x00"):
+        if basename in BROWSER_BASENAMES:
+            return "browser_artifacts", ["probe_required"]
+        if basename == "manifest.db" or synology_label(basename) is not None:
+            return None
+        return "database", ["probe_required"]
+    if head.startswith(b"ANDROID BACKUP\n"):
+        return "mobile_backup", ["encrypted_backup"] if b"AES-256" in head else []
+    if suffix == ".ipfix" and head.startswith(b"\x00\x0a"):
+        return "network_flow", []
+    if suffix == ".nfcapd" and head.startswith((b"\x00\x05", b"\x00\x09")):
+        return "network_flow", []
+    return None
+
+
+def _detect_new_shape(text: str):
+    lines = text.split("\n")
+    first = lines[0] if lines else ""
+    if "," in first and not first.lstrip().startswith(("{", "[")):
+        if _identity_provider_from_csv_header(first):
+            return "identity_logs"
+    if "#separator" in text and "#fields" in text:
+        return "zeek"
+    if '"x-zeek"' in text:
+        return "zeek"
+    if re.match(r"^[2345] \S+ \S+ \S+ \S+ \d+ \d+ \d+ \d+ \d+ \d+ \d+ (ACCEPT|REJECT|OK|NODATA)", first):
+        return "network_flow"
+    if first.startswith("From:") and "Subject:" in text:
+        return "email_mailbox"
+    if first.startswith("From "):
+        return "email_mailbox"
+    if '"eventType"' in text and '"published"' in text and '"actor"' in text:
+        return "identity_logs"
+    if '"actor"' in text and '"events"' in text and '"time"' in text:
+        return "identity_logs"
+    if '"initiatedBy"' in text and '"operationName"' in text:
+        return "identity_logs"
+    if first.startswith("-- MySQL dump") or first.startswith("-- PostgreSQL database dump"):
+        return "database"
+    first_non_empty = next((l for l in lines if l.strip()), "")
+    if first_non_empty.startswith("CREATE TABLE"):
+        return "database"
+    return None
+
+
+def _detect_new_paths(paths, tree_text):
+    bases = [p.rsplit("/", 1)[-1] for p in paths]
+    if "manifest.db" in bases and "info.plist" in bases:
+        plist = next((t for p, t in tree_text.items() if p.rsplit("/", 1)[-1] == "manifest.plist"), "")
+        return "mobile_backup", ["encrypted_backup"] if "IsEncrypted" in plist and "<true/>" in plist else []
+    if "oci-layout" in bases and "index.json" in bases:
+        return "container_image", []
+    manifest = next((t for p, t in tree_text.items() if p.replace("\\", "/").lower() == "manifest.json"), "")
+    if '"Config"' in manifest and '"RepoTags"' in manifest:
+        return "container_image", []
+    return None
+
+
 def classify_with_flags(extract: Path, archive_name: str = "") -> tuple[str, list[str]]:
     # Magic-byte probe first: a loose disk/memory image (or a tree holding
     # one) is never an archive collection. Only evidence suffixes are probed.
@@ -754,6 +1608,29 @@ def classify_with_flags(extract: Path, archive_name: str = "") -> tuple[str, lis
             if kind:
                 return kind, flags
     paths = [p.as_posix().lower() for p in walk_all(extract)]
+    # R2 magic phase (velo guard: a Velociraptor tree is never reclassified).
+    _has_velo = any("/results/" in p and p.endswith(".json") for p in paths) or any(p.endswith("collection.json") for p in paths)
+    if not _has_velo:
+        for p in sorted(walk_all(extract), key=lambda q: q.as_posix()):
+            head = probe_header(p, 8192)
+            hit = _detect_new_magic(head, p.name.lower(), p.suffix.lower())
+            if hit:
+                return hit
+            suffix = p.suffix.lower()
+            if suffix in (".pcap", ".pcapng"):
+                return "network_pcap", ["pcap_probe_required"]
+            if suffix == ".ab":
+                return "mobile_backup", ["probe_required"]
+            if suffix in (".pst", ".ost", ".msg", ".edb"):
+                return "email_mailbox", ["probe_required"]
+            if suffix in (".ipfix", ".nfcapd"):
+                return "network_flow", ["probe_required"]
+            if suffix == ".sql" and _detect_new_shape(head.decode("utf-8", errors="replace")) != "database":
+                return "database", ["probe_required"]
+            if suffix in (".db", ".sqlite", ".db3") and not head.startswith(SQLITE_HEADER) \
+                    and p.name.lower() not in _BROWSER_DB_BASENAMES and p.name.lower() != "manifest.db" \
+                    and synology_label(p.name) is None:
+                return "database", ["encrypted_database"]
     name = archive_name.lower()
     uac = next((p for p in walk_all(extract) if p.name.lower() == "uac.log"), None)
     os_line = ""
@@ -791,6 +1668,17 @@ def classify_with_flags(extract: Path, archive_name: str = "") -> tuple[str, lis
     if any(p.endswith(RAW_WIN_SUFFIXES) or p.rsplit("/", 1)[-1] in RAW_WIN_BASENAMES
            or "/windows/system32/" in p for p in paths):
         return "velo_files", []
+    # R2 evidence-expansion: path pairs, then shape markers (identity
+    # before cloud shapes so initiatedBy wins over cloud_azure).
+    _tree_text = {p.relative_to(extract).as_posix().lower(): probe_header(p, 8192).decode("utf-8", errors="replace") for p in walk_all(extract)}
+    _rel_paths = [p.relative_to(extract).as_posix().lower() for p in walk_all(extract)]
+    _new_hit = _detect_new_paths(_rel_paths, _tree_text)
+    if _new_hit:
+        return _new_hit
+    for _text in _tree_text.values():
+        _hit = _detect_new_shape(_text)
+        if _hit:
+            return _hit, []
     # Cloud logs: shape first (JSON envelope markers), extension second.
     for p in walk_all(extract):
         if p.suffix.lower() in (".json", ".jsonl"):
@@ -967,6 +1855,342 @@ def dump_synology_csv(extract: Path, dest: Path) -> dict[str, int]:
     return counts
 
 
+# --- browser_artifacts (I4): standalone browser SQLite, stdlib only --------
+# History/Cookies/Downloads only, and only outside velo_windows trees (the
+# classify guard). Every DB is copied with its -wal/-shm sidecars before
+# opening, opened read-only, and queried with allowlisted tables/columns
+# only. Cookie values are never emitted: only a SHA-256 of the value.
+# Login Data / Web Data / key4.db are never opened by this stage.
+
+BROWSER_HISTORY_HEADERS = ["collection", "source_file", "sha256", "browser", "url",
+                           "title", "visit_count", "last_visit_utc", "visit_utc",
+                           "transition", "flags"]
+BROWSER_DOWNLOADS_HEADERS = ["collection", "source_file", "sha256", "browser", "url",
+                             "target_path", "start_utc", "end_utc", "total_bytes",
+                             "state", "flags"]
+BROWSER_COOKIES_HEADERS = ["collection", "source_file", "sha256", "browser", "host",
+                           "name", "path", "expires_utc", "secure", "http_only",
+                           "created_utc", "last_access_utc", "value_sha256", "flags"]
+
+
+def _browser_name(path: Path) -> str:
+    parts = path.as_posix().lower().split("/")
+    if "edge" in parts or any("microsoft-edge" in p for p in parts):
+        return "edge"
+    if "firefox" in parts:
+        return "firefox"
+    if "safari" in parts:
+        return "safari"
+    if any(p in ("chrome", "chromium", "google-chrome") for p in parts):
+        return "chrome"
+    base = path.name.lower()
+    if base in ("places.sqlite", "cookies.sqlite"):
+        return "firefox"
+    if base == "history.db":
+        return "safari"
+    return "chrome"
+
+
+def _fmt_dt(dt) -> str:
+    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _webkit_us(v) -> str:
+    try:
+        if v is None or v == "":
+            return ""
+        return _fmt_dt(datetime(1601, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=int(v)))
+    except (OverflowError, ValueError, TypeError):
+        return ""
+
+
+def _prtime_us(v) -> str:
+    try:
+        if v is None or v == "":
+            return ""
+        return _fmt_dt(datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=int(v)))
+    except (OverflowError, ValueError, TypeError):
+        return ""
+
+
+def _unix_s(v) -> str:
+    try:
+        if v is None or v == "":
+            return ""
+        return _fmt_dt(datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=float(v)))
+    except (OverflowError, ValueError, TypeError):
+        return ""
+
+
+def _safari_s(v) -> str:
+    try:
+        if v is None or v == "":
+            return ""
+        return _fmt_dt(datetime(2001, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=float(v)))
+    except (OverflowError, ValueError, TypeError):
+        return ""
+
+
+def _bool01(v) -> str:
+    return "" if v is None else ("1" if v else "0")
+
+
+def _table_cols(conn, table: str) -> list[str] | None:
+    rows = conn.execute(f"PRAGMA table_info({_quote_ident(table)})").fetchall()
+    return [r[1] for r in rows] if rows else None
+
+
+def _select(conn, table: str, cols: list[str], where: str = "") -> list[dict]:
+    """Rows as dicts, selecting only `cols` that exist in `table`."""
+    real = _table_cols(conn, table) or []
+    use = [c for c in cols if c in real]
+    if not use:
+        return []
+    sql = f"SELECT {', '.join(_quote_ident(c) for c in use)} FROM {_quote_ident(table)}"
+    if where:
+        sql += f" WHERE {where}"
+    return [dict(zip(use, r)) for r in conn.execute(sql)]
+
+
+def _parse_browser_db(db_path: Path, dest: Path, collection: str):
+    """Parse one browser DB (copy-first, read-only). Returns
+    (history_rows, download_rows, cookie_rows, flags) as CSV-ready lists."""
+    flags: list[str] = []
+    if not probe_header(db_path, 16).startswith(b"SQLite format 3\x00"):
+        return [], [], [], ["browser_sqlite_unreadable"]
+    browser = _browser_name(db_path)
+    base = db_path.name.lower()
+    dialect = "firefox" if base in ("places.sqlite", "cookies.sqlite") else (
+        "safari" if base == "history.db" else "chromium")
+    digest = sha256_file(db_path)
+    source_file = db_path.as_posix()
+    if (db_path.with_name(db_path.name + "-wal")).is_file():
+        flags.append("wal_sidecar_copied")
+    tmp = dest / "_browser_copy" / f"{hashlib.sha256(str(db_path.resolve()).encode()).hexdigest()[:12]}_{db_path.name}"
+    tmp.mkdir(parents=True, exist_ok=True)
+    copied = copy_sqlite_trio(db_path, tmp)
+    conn = None
+    try:
+        conn = sqlite3.connect(sqlite_ro_uri(copied), uri=True, timeout=5)
+        conn.execute("PRAGMA query_only = ON")
+        hist, dl, ck = [], [], []
+        if dialect == "chromium":
+            hist, dl, ck = _browser_chromium(conn, browser, source_file, digest, flags)
+        elif dialect == "firefox":
+            hist, dl, ck = _browser_firefox(conn, browser, source_file, digest, flags)
+        else:
+            hist, dl, ck = _browser_safari(conn, browser, source_file, digest, flags)
+        return hist, dl, ck, flags
+    except sqlite3.Error as e:
+        flags.append("browser_sqlite_locked" if "locked" in str(e).lower() else "browser_sqlite_unreadable")
+        return [], [], [], flags
+    except Exception as e:  # corrupt header / I/O: flag, never crash the mill
+        logging.error("browser sqlite %s: %s", db_path, e)
+        flags.append("browser_sqlite_unreadable")
+        return [], [], [], flags
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _browser_chromium(conn, browser, source_file, digest, flags):
+    hist, dl, ck = [], [], []
+    cols = _table_cols(conn, "urls")
+    if cols is None:
+        flags.append("missing_table:urls")
+    else:
+        if "url" not in cols:
+            flags.append("schema_drift:urls")
+        else:
+            urls = _select(conn, "urls", ["id", "url", "title", "visit_count", "last_visit_time"])
+            by_id = {r.get("id"): r for r in urls if r.get("id") is not None}
+            vcols = _table_cols(conn, "visits")
+            if vcols is None:
+                flags.append("missing_table:visits")
+                for r in urls:
+                    hist.append([browser, source_file, digest, r.get("url", ""), r.get("title", ""),
+                                 r.get("visit_count", ""), _webkit_us(r.get("last_visit_time")),
+                                 _webkit_us(r.get("last_visit_time")), "", ""])
+            elif "visit_time" not in vcols or "place_id" not in vcols:
+                flags.append("schema_drift:visits")
+                for r in urls:
+                    hist.append([browser, source_file, digest, r.get("url", ""), r.get("title", ""),
+                                 r.get("visit_count", ""), _webkit_us(r.get("last_visit_time")),
+                                 _webkit_us(r.get("last_visit_time")), "", ""])
+            else:
+                for v in _select(conn, "visits", ["place_id", "visit_time", "transition"]):
+                    u = by_id.get(v.get("place_id"))
+                    if not u:
+                        continue
+                    hist.append([browser, source_file, digest, u.get("url", ""), u.get("title", ""),
+                                 u.get("visit_count", ""), _webkit_us(u.get("last_visit_time")),
+                                 _webkit_us(v.get("visit_time")), v.get("transition", ""), ""])
+    dcols = _table_cols(conn, "downloads")
+    if dcols is None:
+        flags.append("missing_table:downloads")
+    elif "id" not in dcols:
+        flags.append("schema_drift:downloads")
+    else:
+        chains: dict = {}
+        if _table_cols(conn, "downloads_url_chains") is not None:
+            for c in _select(conn, "downloads_url_chains", ["id", "chain_id", "url"]):
+                if c.get("chain_id") is not None and c.get("chain_id") not in chains:
+                    chains[c["chain_id"]] = c.get("url", "")
+        for r in _select(conn, "downloads", ["id", "tab_url", "current_path", "target_path",
+                                             "total_bytes", "state", "start_time", "end_time"]):
+            dl.append([browser, source_file, digest, chains.get(r.get("id"), r.get("tab_url", "")),
+                       r.get("current_path") or r.get("target_path") or "",
+                       _webkit_us(r.get("start_time")), _webkit_us(r.get("end_time")),
+                       r.get("total_bytes", ""), r.get("state", ""), ""])
+    ccols = _table_cols(conn, "cookies")
+    if ccols is None:
+        flags.append("missing_table:cookies")
+    elif "host_key" not in ccols or "name" not in ccols:
+        flags.append("schema_drift:cookies")
+    else:
+        if "value" not in ccols:
+            flags.append("schema_drift:cookies")
+        for r in _select(conn, "cookies", ["host_key", "name", "path", "expires_utc", "is_secure",
+                                           "is_httponly", "creation_utc", "last_access_time", "value"]):
+            # encrypted_value is never selected; plaintext value is hashed only.
+            v = r.get("value")
+            ck.append([browser, source_file, digest, r.get("host_key", ""), r.get("name", ""),
+                       r.get("path", ""), _webkit_us(r.get("expires_utc")), _bool01(r.get("is_secure")),
+                       _bool01(r.get("is_httponly")), _webkit_us(r.get("creation_utc")),
+                       _webkit_us(r.get("last_access_time")),
+                       hashlib.sha256(str(v).encode()).hexdigest() if v else "",
+                       "value_redacted" if v else ""])
+    return hist, dl, ck
+
+
+def _browser_firefox(conn, browser, source_file, digest, flags):
+    hist, dl, ck = [], [], []
+    cols = _table_cols(conn, "moz_places")
+    if cols is None:
+        flags.append("missing_table:moz_places")
+    elif "url" not in cols:
+        flags.append("schema_drift:moz_places")
+    else:
+        where = "hidden = 0" if "hidden" in cols else ""
+        places = _select(conn, "moz_places", ["id", "url", "title", "visit_count", "last_visit_date"], where)
+        by_id = {r.get("id"): r for r in places if r.get("id") is not None}
+        vcols = _table_cols(conn, "moz_historyvisits")
+        if vcols is None:
+            flags.append("missing_table:moz_historyvisits")
+            for r in places:
+                hist.append([browser, source_file, digest, r.get("url", ""), r.get("title", ""),
+                             r.get("visit_count", ""), _prtime_us(r.get("last_visit_date")),
+                             _prtime_us(r.get("last_visit_date")), "", ""])
+        elif "visit_date" not in vcols or "place_id" not in vcols:
+            flags.append("schema_drift:moz_historyvisits")
+            for r in places:
+                hist.append([browser, source_file, digest, r.get("url", ""), r.get("title", ""),
+                             r.get("visit_count", ""), _prtime_us(r.get("last_visit_date")),
+                             _prtime_us(r.get("last_visit_date")), "", ""])
+        else:
+            for v in _select(conn, "moz_historyvisits", ["place_id", "visit_date", "visit_type"]):
+                u = by_id.get(v.get("place_id"))
+                if not u:
+                    continue
+                hist.append([browser, source_file, digest, u.get("url", ""), u.get("title", ""),
+                             u.get("visit_count", ""), _prtime_us(u.get("last_visit_date")),
+                             _prtime_us(v.get("visit_date")), v.get("visit_type", ""), ""])
+    ccols = _table_cols(conn, "moz_cookies")
+    if ccols is None:
+        flags.append("missing_table:moz_cookies")
+    elif "host" not in ccols or "name" not in ccols:
+        flags.append("schema_drift:moz_cookies")
+    else:
+        if "value" not in ccols:
+            flags.append("schema_drift:moz_cookies")
+        for r in _select(conn, "moz_cookies", ["host", "name", "path", "expiry", "isSecure",
+                                               "isHttpOnly", "creationTime", "lastAccessed", "value"]):
+            v = r.get("value")
+            ck.append([browser, source_file, digest, r.get("host", ""), r.get("name", ""),
+                       r.get("path", ""), _unix_s(r.get("expiry")), _bool01(r.get("isSecure")),
+                       _bool01(r.get("isHttpOnly")), _prtime_us(r.get("creationTime")),
+                       _prtime_us(r.get("lastAccessed")),
+                       hashlib.sha256(str(v).encode()).hexdigest() if v else "",
+                       "value_redacted" if v else ""])
+    return hist, dl, ck
+
+
+def _browser_safari(conn, browser, source_file, digest, flags):
+    hist, dl, ck = [], [], []
+    vcols = _table_cols(conn, "history_visits")
+    if vcols is None:
+        flags.append("missing_table:history_visits")
+        icols = _table_cols(conn, "history_items")
+        if icols is None:
+            flags.append("missing_table:history_items")
+        elif "url" not in icols:
+            flags.append("schema_drift:history_items")
+        else:
+            for r in _select(conn, "history_items", ["url", "title"]):
+                hist.append([browser, source_file, digest, r.get("url", ""), r.get("title", ""),
+                             "", "", "", "", ""])
+    elif "url" not in vcols or "visit_time" not in vcols:
+        flags.append("schema_drift:history_visits")
+    else:
+        titles = {}
+        if _table_cols(conn, "history_items") is not None:
+            for r in _select(conn, "history_items", ["id", "title"]):
+                if r.get("id") is not None:
+                    titles[r["id"]] = r.get("title", "")
+        for v in _select(conn, "history_visits", ["id", "url", "visit_time", "history_item"]):
+            hist.append([browser, source_file, digest, v.get("url", ""),
+                         titles.get(v.get("history_item"), ""), "", "", _safari_s(v.get("visit_time")),
+                         "", ""])
+    dcols = _table_cols(conn, "downloads")
+    if dcols is not None:
+        if "url" not in dcols:
+            flags.append("schema_drift:downloads")
+        else:
+            for r in _select(conn, "downloads", ["url", "target_path", "path", "start_time",
+                                                 "end_time", "total_bytes", "state"]):
+                dl.append([browser, source_file, digest, r.get("url", ""),
+                           r.get("target_path") or r.get("path") or "",
+                           _safari_s(r.get("start_time")), _safari_s(r.get("end_time")),
+                           r.get("total_bytes", ""), r.get("state", ""), ""])
+    return hist, dl, ck
+
+
+def _write_browser_csvs(dest: Path, collection: str, hist, dl, ck) -> None:
+    dest.mkdir(parents=True, exist_ok=True)
+    # Parser rows are [browser, source_file, sha256, ...]; headers expect
+    # [collection, source_file, sha256, browser, ...].
+    def _reorder(r):
+        return [r[1], r[2], r[0]] + r[3:]
+    write_csv(dest / "browser_history.csv", BROWSER_HISTORY_HEADERS,
+              [[collection] + _reorder(r) for r in hist])
+    write_csv(dest / "browser_downloads.csv", BROWSER_DOWNLOADS_HEADERS,
+              [[collection] + _reorder(r) for r in dl])
+    write_csv(dest / "browser_cookies.csv", BROWSER_COOKIES_HEADERS,
+              [[collection] + _reorder(r) for r in ck])
+
+
+def parse_browser_sqlite(extract: Path, dest: Path, collection: str) -> dict:
+    """Parse every browser SQLite DB under extract; write the three CSVs."""
+    hist, dl, ck, all_flags = [], [], [], []
+    for p in sorted(walk_all(extract), key=lambda q: q.as_posix()):
+        if p.name.lower() not in BROWSER_BASENAMES:
+            continue
+        h, d, c, fl = _parse_browser_db(p, dest, collection)
+        hist += h; dl += d; ck += c
+        for f in fl:
+            if f not in all_flags:
+                all_flags.append(f)
+    _write_browser_csvs(dest, collection, hist, dl, ck)
+    return {"history": len(hist), "downloads": len(dl), "cookies": len(ck), "flags": all_flags}
+
+
+def parse_browser_file(path: Path, dest: Path, collection: str) -> dict:
+    """Parse one loose browser DB in place; write the three CSVs."""
+    h, d, c, fl = _parse_browser_db(path, dest, collection)
+    _write_browser_csvs(dest, collection, h, d, c)
+    return {"history": len(h), "downloads": len(d), "cookies": len(c), "flags": fl}
+
+
 def resolve_host(extract: Path, archive_name: str) -> str:
     for p in walk_all(extract):
         if p.name.lower() == "collection.json":
@@ -988,6 +2212,210 @@ def resolve_host(extract: Path, archive_name: str) -> str:
     name = re.sub(r"^uac-", "", name, flags=re.I)
     name = re.sub(r"-linux-.*|-esxi-.*|-macos-.*|-darwin-.*|-freebsd-.*$", "", name, flags=re.I)
     return name or "unknown-host"
+
+
+# --- email_mailbox (I3): stdlib email only; PST/OST/EDB/MSG queue to worker ---
+EMAIL_MESSAGE_FIELDS = ("collection", "source_file", "sha256", "format", "ts",
+                        "from", "to", "cc", "subject", "message_id",
+                        "attachment_count", "attachments", "flags")
+EMAIL_ATTACHMENT_FIELDS = ("collection", "source_file", "file_sha256", "message_id",
+                           "filename", "content_type", "size", "sha256", "flags")
+EMAIL_QUEUED_FIELDS = ("collection", "source_file", "sha256", "format", "flags")
+# Binary mailbox formats: magic/path detection only. Never parsed, executed,
+# or decrypted on the Windows mill; the Linux worker owns readpst/libpst.
+EMAIL_BINARY_SUFFIXES = (".pst", ".ost", ".edb", ".msg")
+EMAIL_BINARY_MAGIC = (b"\x21\x22SD\x42\x43\x00\x00", b"\x21\x22SD\x42\x43\x00\x01",
+                      b"\xf3\x26\x89\x4e", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")
+
+
+def _email_format(path: Path, head: bytes = b"") -> str | None:
+    """'mbox'/'eml' for stdlib-parseable files, 'pst'/'ost'/'edb'/'msg' for
+    queued binary formats, else None. Magic beats extension."""
+    if head.startswith(EMAIL_BINARY_MAGIC):
+        return "msg" if head.startswith(b"\xd0\xcf\x11\xe0") else (
+            "edb" if head.startswith(b"\xf3\x26\x89\x4e") else "pst")
+    suffix = path.suffix.lower()
+    if suffix == ".mbox":
+        return "mbox"
+    if suffix == ".eml":
+        return "eml"
+    if suffix in EMAIL_BINARY_SUFFIXES:
+        return suffix[1:]
+    return None
+
+
+def _email_header(msg, name: str) -> str:
+    try:
+        value = msg[name]
+    except Exception:
+        return ""
+    return str(value) if value is not None else ""
+
+
+def _email_ts(msg) -> tuple[str, bool]:
+    """UTC ISO-8601 ts from Date, or ('', True) when missing/unparseable."""
+    raw = _email_header(msg, "Date")
+    if not raw:
+        return "", True
+    try:
+        from email.utils import parsedate_to_datetime
+        dt = parsedate_to_datetime(raw)
+    except (TypeError, ValueError, OverflowError):
+        return "", True
+    if dt is None:
+        return "", True
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"), False
+
+
+def _email_attachments(msg, collection: str, source_file: str, file_sha: str,
+                       message_id: str) -> tuple[list[dict], list[str]]:
+    """Walk nested MIME; hash attachment payloads in memory, never write them
+    (and never run them). Returns (attachment rows, 'name|sha256|size' parts)."""
+    rows: list[dict] = []
+    parts: list[str] = []
+    try:
+        leaves = list(msg.walk())
+    except Exception:
+        return rows, parts
+    for part in leaves:
+        if part.is_multipart():
+            continue
+        filename = part.get_filename()
+        if not filename:
+            continue
+        try:
+            payload = part.get_payload(decode=True)
+        except Exception:
+            payload = None
+        if payload is None:
+            continue
+        digest = hashlib.sha256(payload).hexdigest()
+        rows.append({"collection": collection, "source_file": source_file,
+                     "file_sha256": file_sha, "message_id": message_id,
+                     "filename": filename,
+                     "content_type": part.get_content_type() or "",
+                     "size": len(payload), "sha256": digest, "flags": ""})
+        parts.append(f"{filename}|{digest}|{len(payload)}")
+    return rows, parts
+
+
+def _email_message_row(msg, collection: str, source_file: str, file_sha: str,
+                       fmt: str, seen_ids: set[str]) -> tuple[dict, list[dict]]:
+    ts, missing_date = _email_ts(msg)
+    message_id = _email_header(msg, "Message-ID")
+    flags: list[str] = []
+    if missing_date:
+        flags.append("missing_date")
+    if message_id and message_id in seen_ids:
+        flags.append("duplicate_message_id")
+    if message_id:
+        seen_ids.add(message_id)
+    att_rows, att_parts = _email_attachments(msg, collection, source_file, file_sha, message_id)
+    row = {"collection": collection, "source_file": source_file, "sha256": file_sha,
+           "format": fmt, "ts": ts, "from": _email_header(msg, "From"),
+           "to": _email_header(msg, "To"), "cc": _email_header(msg, "Cc"),
+           "subject": _email_header(msg, "Subject"), "message_id": message_id,
+           "attachment_count": len(att_rows), "attachments": ";".join(att_parts),
+           "flags": ";".join(flags)}
+    return row, att_rows
+
+
+def _parse_eml_file(path: Path, collection: str, seen_ids: set[str]):
+    from email import policy
+    from email.parser import BytesParser
+    try:
+        with open(path, "rb") as f:
+            msg = BytesParser(policy=policy.default).parse(f)
+    except (OSError, ValueError):
+        return [], [], 1
+    sha = sha256_file(path)
+    row, att_rows = _email_message_row(msg, collection, path.name, sha, "eml", seen_ids)
+    return [row], att_rows, 0
+
+
+def _parse_mbox_file(path: Path, collection: str, seen_ids: set[str]):
+    import mailbox
+    rows: list[dict] = []
+    att_rows: list[dict] = []
+    malformed = 0
+    sha = sha256_file(path)
+    box = None
+    try:
+        box = mailbox.mbox(str(path))
+        for msg in box:
+            try:
+                row, parts = _email_message_row(msg, collection, path.name, sha, "mbox", seen_ids)
+            except Exception:
+                malformed += 1
+                continue
+            rows.append(row)
+            att_rows.extend(parts)
+    except (OSError, ValueError):
+        malformed += 1
+    finally:
+        if box is not None:
+            box.close()
+    return rows, att_rows, malformed
+
+
+def _write_email_csv(path: Path, rows: list[dict], fields: tuple[str, ...]) -> None:
+    if not rows:
+        return
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=list(fields))
+        w.writeheader()
+        for row in rows:
+            w.writerow({k: row.get(k, "") for k in fields})
+
+
+def parse_email_file(path: Path, dest: Path, collection: str) -> dict:
+    """Parse one loose .mbox/.eml in place; queue binary mailbox formats."""
+    fmt = _email_format(path, probe_header(path))
+    if fmt in ("mbox", "eml"):
+        rows, att_rows, malformed = (_parse_mbox_file if fmt == "mbox" else _parse_eml_file)(
+            path, collection, set())
+        _write_email_csv(dest / "email_messages.csv", rows, EMAIL_MESSAGE_FIELDS)
+        _write_email_csv(dest / "email_attachments.csv", att_rows, EMAIL_ATTACHMENT_FIELDS)
+        return {"email_rows": len(rows), "email_attachments": len(att_rows),
+                "email_queued": 0, "email_malformed": malformed}
+    if fmt:
+        _write_email_csv(dest / "email_queued.csv",
+                         [{"collection": collection, "source_file": path.name,
+                           "sha256": sha256_file(path), "format": fmt,
+                           "flags": "queued_for_worker"}], EMAIL_QUEUED_FIELDS)
+        return {"email_rows": 0, "email_attachments": 0, "email_queued": 1,
+                "email_malformed": 0}
+    return {"email_rows": 0, "email_attachments": 0, "email_queued": 0,
+            "email_malformed": 0}
+
+
+def parse_email_logs(extract: Path, dest: Path, collection: str) -> dict:
+    """Extracted-tree email stage: parse .mbox/.eml, queue PST/OST/EDB/MSG.
+    No bodies are written; attachment payloads are hashed in memory only."""
+    rows: list[dict] = []
+    att_rows: list[dict] = []
+    queued: list[dict] = []
+    malformed = 0
+    seen_ids: set[str] = set()
+    for p in sorted(walk_all(extract), key=lambda q: q.as_posix()):
+        fmt = _email_format(p, probe_header(p))
+        if fmt in ("mbox", "eml"):
+            r, a, m = (_parse_mbox_file if fmt == "mbox" else _parse_eml_file)(
+                p, collection, seen_ids)
+            rows.extend(r)
+            att_rows.extend(a)
+            malformed += m
+        elif fmt:
+            queued.append({"collection": collection, "source_file": p.name,
+                           "sha256": sha256_file(p), "format": fmt,
+                           "flags": "queued_for_worker"})
+    _write_email_csv(dest / "email_messages.csv", rows, EMAIL_MESSAGE_FIELDS)
+    _write_email_csv(dest / "email_attachments.csv", att_rows, EMAIL_ATTACHMENT_FIELDS)
+    _write_email_csv(dest / "email_queued.csv", queued, EMAIL_QUEUED_FIELDS)
+    return {"email_rows": len(rows), "email_attachments": len(att_rows),
+            "email_queued": len(queued), "email_malformed": malformed}
 
 
 def parse_history(extract: Path, host: str) -> list[dict]:
@@ -1019,6 +2447,323 @@ WEB_RE = re.compile(r"\.(?:php|jsp|aspx)\b.*(?:cmd=|exec=)", re.I)
 def linux_family(path: Path) -> bool:
     b = path.name.lower()
     return bool(re.search(r"auth\.log|secure|syslog|messages|audit|nginx|access\.log|cron|system\.log|install\.log|synoscgi", b))
+
+
+# --- I2: network_flow + zeek (stdlib only, Windows mill) -------------------
+# network_flows.csv: collection,source_file,sha256,ts,src,dst,srcport,
+# dstport,protocol,bytes,packets,action,flags. ts is the flow start epoch.
+# zeek_<path>.csv: collection,source_file,sha256 + every #field in order
+# (unknown fields preserved) + flags. Unset/empty literals map to "".
+_FLOW_PROTO = {"1": "icmp", "6": "tcp", "17": "udp"}
+_FLOW_ALIASES = {
+    "ts": ("ts", "start", "start_epoch", "start_time", "timestamp", "first_seen"),
+    "src": ("src", "srcaddr", "src_ip", "source", "source_ip", "orig_h", "src_addr"),
+    "dst": ("dst", "dstaddr", "dst_ip", "destination", "destination_ip", "resp_h", "dst_addr"),
+    "srcport": ("srcport", "src_port", "source_port", "orig_p"),
+    "dstport": ("dstport", "dst_port", "destination_port", "resp_p"),
+    "protocol": ("protocol", "proto", "ip_protocol"),
+    "bytes": ("bytes", "byte_count", "octets", "total_bytes"),
+    "packets": ("packets", "packet_count", "count"),
+    "action": ("action", "log_status", "status"),
+}
+_FLOW_TEXT_RE = re.compile(
+    r"^[2345]\s+\S+\s+\S+\s+\S+\s+\S+\s+\d+\s+\d+\s+\d+\s+\d+\s+\d+\s+\d+\s+\d+\s+(ACCEPT|REJECT|OK|NODATA)\b")
+_FLOW_STD_ORDER = ("version", "account_id", "interface_id", "src", "dst", "srcport",
+                   "dstport", "protocol", "packets", "bytes", "ts", "end", "action", "log_status")
+
+
+def _flow_row(collection, source_file, sha, vals: dict, flags="") -> dict:
+    proto = str(vals.get("protocol", "")).strip()
+    return {"collection": collection, "source_file": source_file, "sha256": sha,
+            "ts": str(vals.get("ts", "")), "src": str(vals.get("src", "")),
+            "dst": str(vals.get("dst", "")), "srcport": str(vals.get("srcport", "")),
+            "dstport": str(vals.get("dstport", "")),
+            "protocol": _FLOW_PROTO.get(proto, proto),
+            "bytes": str(vals.get("bytes", "")), "packets": str(vals.get("packets", "")),
+            "action": str(vals.get("action", "")).upper(), "flags": flags}
+
+
+def _flow_from_fields(fields: list[str], values: list[str]) -> dict | None:
+    """Map a positional row via a header (or the VPC v2 standard order)."""
+    if len(values) < len(fields):
+        return None
+    vals = {}
+    for name, v in zip(fields, values):
+        key = name.strip().lower()
+        for canon, aliases in _FLOW_ALIASES.items():
+            if key in aliases:
+                vals.setdefault(canon, v)
+                break
+    if "src" not in vals or "dst" not in vals:
+        return None
+    return vals
+
+
+def _parse_flow_text(path: Path, collection: str, source_file: str, sha: str):
+    rows, malformed, header = [], 0, None
+    with open(path, newline="", encoding="utf-8", errors="replace") as f:
+        for raw in f:
+            line = raw.rstrip("\r\n")
+            if not line.strip():
+                continue
+            parts = line.split()
+            if parts[0] == "version" and len(parts) >= 10:  # VPC header line
+                header = parts
+                continue
+            if header is None and _FLOW_TEXT_RE.match(line):
+                vals = _flow_from_fields(list(_FLOW_STD_ORDER), parts)
+            elif header is not None:
+                vals = _flow_from_fields(header, parts)
+            else:
+                vals = None
+            if vals is None:
+                malformed += 1
+            else:
+                rows.append(_flow_row(collection, source_file, sha, vals))
+    return rows, malformed
+
+
+def _parse_flow_csv(path: Path, collection: str, source_file: str, sha: str):
+    rows, malformed = [], 0
+    with open(path, newline="", encoding="utf-8-sig", errors="replace") as f:
+        reader = csv.reader(f)
+        header = next(reader, None)
+        if not header or not _flow_from_fields(header, [""] * len(header)):
+            return rows, 1
+        for values in reader:
+            if not values or not any(v.strip() for v in values):
+                continue
+            vals = _flow_from_fields(header, values)
+            if vals is None:
+                malformed += 1
+            else:
+                rows.append(_flow_row(collection, source_file, sha, vals))
+    return rows, malformed
+
+
+def _parse_flow_json(path: Path, collection: str, source_file: str, sha: str):
+    rows, malformed = [], 0
+    try:
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return rows, 1
+    records = []
+    try:
+        parsed = json.loads(text)
+        records = parsed if isinstance(parsed, list) else [parsed]
+    except json.JSONDecodeError:
+        for line in text.splitlines():
+            if not line.strip():
+                continue
+            try:
+                records.append(json.loads(line))
+            except json.JSONDecodeError:
+                malformed += 1
+    for rec in records:
+        if not isinstance(rec, dict):
+            malformed += 1
+            continue
+        vals = {}
+        for canon, aliases in _FLOW_ALIASES.items():
+            for a in aliases:
+                if a in rec and rec[a] not in (None, ""):
+                    vals[canon] = rec[a]
+                    break
+        if "src" not in vals or "dst" not in vals:
+            malformed += 1
+        else:
+            rows.append(_flow_row(collection, source_file, sha, vals))
+    return rows, malformed
+
+
+def _is_flow_file(path: Path) -> bool:
+    if path.suffix.lower() in (".ipfix", ".nfcapd"):
+        return True
+    head = probe_header(path, 8192).decode("utf-8", errors="replace")
+    if not head.strip():
+        return False
+    if _FLOW_TEXT_RE.match(head.splitlines()[0]):
+        return True
+    if path.suffix.lower() == ".csv":
+        first = head.splitlines()[0].lower()
+        return any(a in first for a in ("srcaddr", "src_ip", "srcaddr", "source_ip", "orig_h"))
+    if path.suffix.lower() in (".json", ".jsonl"):
+        return any(k in head for k in ('"srcaddr"', '"src_ip"', '"source_ip"', '"orig_h"'))
+    return False
+
+
+def _parse_flow_file(path: Path, collection: str, source_file: str, sha: str):
+    if path.suffix.lower() in (".ipfix", ".nfcapd"):
+        return [], 0  # binary NetFlow/IPFIX: worker-only, never decoded here
+    if path.suffix.lower() == ".csv":
+        return _parse_flow_csv(path, collection, source_file, sha)
+    if path.suffix.lower() in (".json", ".jsonl"):
+        return _parse_flow_json(path, collection, source_file, sha)
+    return _parse_flow_text(path, collection, source_file, sha)
+
+
+def _zeek_unescape(s: str) -> str:
+    return s.replace("\\x09", "\t").replace("\\t", "\t").replace("\\x20", " ")
+
+
+def _flatten_zeek(obj, prefix=""):
+    out = {}
+    for k, v in obj.items():
+        key = f"{prefix}.{k}" if prefix else str(k)
+        if isinstance(v, dict):
+            out.update(_flatten_zeek(v, key))
+        elif isinstance(v, list):
+            out[key] = ",".join("" if x is None else str(x) for x in v)
+        else:
+            out[key] = "" if v is None else str(v)
+    return out
+
+
+def _write_zeek_csv(path: Path, rows: list[dict], fieldnames: list[str]) -> None:
+    if not rows:
+        return
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
+
+
+def _parse_zeek_tsv(path: Path, collection: str, source_file: str, sha: str):
+    """Return ({path: (rows, fieldnames)}, malformed). Handles #close and
+    repeated header blocks; data before any #fields counts as malformed."""
+    sections: dict[str, tuple[list[dict], list[str]]] = {}
+    malformed = 0
+    sep, set_sep, empty_lit, unset_lit = "\t", ",", "(empty)", "-"
+    fields: list[str] | None = None
+    cur_path = ""
+    with open(path, newline="", encoding="utf-8", errors="replace") as f:
+        for raw in f:
+            line = raw.rstrip("\r\n")
+            if line.startswith("#"):
+                parts = line[1:].split(None, 1)
+                key = parts[0] if parts else ""
+                rest = parts[1] if len(parts) > 1 else ""
+                if key == "separator":
+                    sep = _zeek_unescape(rest.strip()) or sep
+                elif key == "set_separator":
+                    set_sep = rest.strip() or set_sep
+                elif key == "empty_field":
+                    empty_lit = rest.strip()
+                elif key == "unset_field":
+                    unset_lit = rest.strip()
+                elif key == "path":
+                    cur_path = rest.strip()
+                elif key == "fields":
+                    # #fields is separator-delimited in real Zeek logs, but
+                    # fixtures/exports often space-delimit it.
+                    fields = rest.split(sep) if sep in rest else rest.split()
+                    fields = [x.strip() for x in fields if x.strip()]
+                elif key == "close":
+                    fields, cur_path = None, ""
+                continue
+            if not line.strip():
+                continue
+            if fields is None:
+                malformed += 1  # data before #fields (or after #close)
+                continue
+            try:
+                values = next(csv.reader([line], delimiter=sep, quotechar='"',
+                                         doublequote=True, strict=False)) if sep in line else line.split()
+            except csv.Error:
+                malformed += 1
+                continue
+            if len(values) != len(fields):
+                malformed += 1
+                continue
+            row = {"collection": collection, "source_file": source_file, "sha256": sha}
+            for name, v in zip(fields, values):
+                row[name] = "" if v in (unset_lit, empty_lit) else v
+            row["flags"] = ""
+            sections.setdefault(cur_path or path.stem, ([], fields))[0].append(row)
+    return sections, malformed
+
+
+def _parse_zeek_json(path: Path, collection: str, source_file: str, sha: str):
+    rows, malformed, cur_path = [], 0, path.stem
+    for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            malformed += 1
+            continue
+        if not isinstance(rec, dict) or "x-zeek" not in rec:
+            malformed += 1
+            continue
+        meta = rec.pop("x-zeek", {})
+        if isinstance(meta, dict) and meta.get("path"):
+            cur_path = str(meta["path"])
+        row = {"collection": collection, "source_file": source_file, "sha256": sha}
+        row.update(_flatten_zeek(rec))
+        row["flags"] = ""
+        rows.append(row)
+    return {cur_path: (rows, [])}, malformed
+
+
+def _is_zeek_file(path: Path) -> bool:
+    head = probe_header(path, 8192).decode("utf-8", errors="replace")
+    if "#separator" in head and "#fields" in head:
+        return True
+    return '"x-zeek"' in head
+
+
+def _parse_zeek_file(path: Path, collection: str, source_file: str, sha: str):
+    if path.suffix.lower() in (".json", ".jsonl"):
+        return _parse_zeek_json(path, collection, source_file, sha)
+    return _parse_zeek_tsv(path, collection, source_file, sha)
+
+
+def _safe_zeek_name(p: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", p).strip("._") or "log"
+
+
+def parse_network_file(path: Path, dest: Path, kind: str, collection: str) -> dict:
+    """Parse one flow/zeek file into CSVOutput/<collection>/*.csv.
+    Returns counts; malformed rows are counted, never fatal."""
+    sha = sha256_file(path)
+    source_file = path.name
+    if kind == "network_flow":
+        rows, malformed = _parse_flow_file(path, collection, source_file, sha)
+        return {"flow_rows": len(rows), "malformed": malformed, "rows": rows}
+    sections, malformed = _parse_zeek_file(path, collection, source_file, sha)
+    total = 0
+    for pth, (rows, fields) in sections.items():
+        if not rows:
+            continue
+        names = list(fields) if fields else []
+        for r in rows:  # preserve unknown fields, first-seen order
+            for k in r:
+                if k not in ("collection", "source_file", "sha256", "flags") and k not in names:
+                    names.append(k)
+        _write_zeek_csv(dest / f"zeek_{_safe_zeek_name(pth)}.csv", rows,
+                        ["collection", "source_file", "sha256", *names, "flags"])
+        total += len(rows)
+    return {"zeek_rows": total, "malformed": malformed}
+
+
+def parse_network_logs(extract: Path, dest: Path, kind: str, collection: str) -> dict:
+    """Walk an extracted tree, parsing every flow/zeek file found."""
+    counts = {"flow_rows": 0, "zeek_rows": 0, "malformed": 0}
+    flow_rows: list[dict] = []
+    for p in sorted(walk_all(extract), key=lambda q: q.as_posix()):
+        if kind == "network_flow" and _is_flow_file(p):
+            r = parse_network_file(p, dest, kind, collection)
+            flow_rows.extend(r.get("rows", []))
+        elif kind == "zeek" and _is_zeek_file(p):
+            r = parse_network_file(p, dest, kind, collection)
+        else:
+            continue
+        for k in counts:
+            counts[k] += r.get(k, 0)
+    if flow_rows:
+        write_rows(dest / "network_flows.csv", flow_rows)
+    return counts
 
 
 def parse_linux_logs(extract: Path) -> list[dict]:
@@ -1125,7 +2870,10 @@ def collection_stem(item: Path) -> str:
                     ".e01", ".ex01", ".aff4", ".aff", ".vhdx", ".qcow2",
                     ".vdi", ".vmdk", ".vhd", ".dmg", ".raw", ".dd", ".img",
                     ".mem", ".dmp", ".lime", ".vmem", ".vrz",
-                    ".json.gz", ".jsonl", ".json", ".csv.gz", ".csv"):
+                    ".json.gz", ".jsonl", ".json", ".csv.gz", ".csv",
+                    ".db", ".sqlite", ".db3", ".sql",
+                    ".mbox", ".eml", ".pst", ".ost", ".edb", ".msg",
+                    ".pcap", ".pcapng", ".ab"):
             if name.lower().endswith(ext):
                 return name[:-len(ext)]
     return name
@@ -1181,6 +2929,39 @@ def prior_kind(extract: Path, dest: Path, archive_name: str) -> str | None:
         return None
 
 
+MOBILE_INVENTORY_HEADERS = ["collection", "source_file", "sha256", "platform",
+                            "encrypted", "size", "flags"]
+
+
+def write_mobile_inventory(dest: Path, name: str, root: Path, flags: list[str]) -> None:
+    """Hash-only inventory for a mobile_backup collection.
+
+    Windows mill: hash each backup artifact in place and record platform /
+    encrypted state from the detection flags. Never opens Manifest.db
+    contents, never decompresses or decrypts a .ab, never extracts backup
+    file contents. Full mapping is the Linux worker's mobile_parse stage.
+    """
+    if root.is_file():
+        targets = [root]
+    else:
+        targets = sorted(
+            (q for q in walk_all(root)
+             if q.name.lower() in ("manifest.db", "info.plist", "manifest.plist")
+             or q.suffix.lower() == ".ab"),
+            key=lambda q: q.as_posix())
+    platform = "ios" if any(q.name.lower() == "manifest.db" for q in targets) else "android"
+    encrypted = "encrypted_backup" in flags
+    rows = []
+    for q in targets:
+        try:
+            size = q.stat().st_size
+        except OSError:
+            size = 0
+        rows.append([name, q.name, sha256_file(q), platform,
+                     "true" if encrypted else "false", size, ";".join(flags)])
+    write_csv(dest / "mobile_backup_inventory.csv", MOBILE_INVENTORY_HEADERS, rows)
+
+
 def process_one(item: Path, unzip_root: Path, out_root: Path, force_reprocess: bool = False,
                 velociraptor_exe: str | Path | None = None) -> dict:
     name = collection_stem(item)
@@ -1205,7 +2986,128 @@ def process_one(item: Path, unzip_root: Path, out_root: Path, force_reprocess: b
     # Loose disk/memory images: hash in place, queue, never extract.
     if item.is_file():
         loose_kind, loose_flags = classify_loose_file(item)
-        if loose_kind in ("disk_image", "memory_image"):
+        if loose_kind == "email_mailbox":
+            # Loose .mbox/.eml: parse in place (stdlib). Binary PST/OST/EDB/
+            # MSG: hash in place, queue to the Linux worker, never parse.
+            dest.mkdir(parents=True, exist_ok=True)
+            if _email_format(item, probe_header(item)) in ("mbox", "eml"):
+                counts = parse_email_file(item, dest, name)
+                report = {"script_version": SCRIPT_VERSION, "collection": name,
+                          "status": "ok", "host": name, "kind": loose_kind,
+                          "archive": item.name, "archive_sha256": archive_sha256,
+                          "source": str(item), "results": str(dest),
+                          "completed_at": utc_now(), "plan": plan_stages(loose_kind),
+                          "users": [], "user_count": 0, "windows": None,
+                          "email_rows": counts["email_rows"],
+                          "email_attachments": counts["email_attachments"],
+                          "email_queued": counts["email_queued"],
+                          "email_malformed": counts["email_malformed"]}
+                if loose_flags:
+                    report["flags"] = loose_flags
+                write_marker(dest, report)
+                return report
+            report = queued_report(item, name, loose_kind, loose_flags, archive_sha256)
+            report["plan"]["email_parse"] = "queued"
+            report["results"] = str(dest)
+            write_marker(dest, report)
+            (out_root / f"{name}.COMPLETE").write_text(
+                json.dumps(report, indent=2), encoding="utf-8")
+            return report
+        if loose_kind == "identity_logs":
+            dest.mkdir(parents=True, exist_ok=True)
+            rows, id_flags = parse_identity(item, dest, collection=name)
+            report = {"script_version": SCRIPT_VERSION, "collection": name, "status": "ok",
+                      "host": name, "kind": "identity_logs", "archive": item.name,
+                      "archive_sha256": archive_sha256, "source": str(item),
+                      "extract": None, "results": str(dest), "completed_at": utc_now(),
+                      "plan": plan_stages("identity_logs"), "flags": list(id_flags),
+                      "users": [], "user_count": 0, "conn_rows": 0, "sys_rows": 0,
+                      "history_rows": 0, "esxi_hits": 0, "linux_hits": 0,
+                      "identity_rows": len(rows), "windows": None,
+                      "digest": {"files": 1, "sha256": archive_sha256} if archive_sha256 else {"files": 0, "sha256": None}}
+            write_marker(dest, report)
+            (out_root / f"{name}.COMPLETE").write_text(json.dumps(report, indent=2), encoding="utf-8")
+            return report
+        if loose_kind == "container_image":
+            # List-only inventory, hash in place, queue: no extraction.
+            dest.mkdir(parents=True, exist_ok=True)
+            rows, c_flags = container_inventory(item, name, archive_sha256)
+            write_container_inventory(dest / "container_inventory.csv", rows)
+            report = queued_report(item, name, loose_kind,
+                                   list(loose_flags) + list(c_flags), archive_sha256)
+            report["results"] = str(dest)
+            report["container_rows"] = len(rows)
+            write_marker(dest, report)
+            (out_root / f"{name}.COMPLETE").write_text(
+                json.dumps(report, indent=2), encoding="utf-8")
+            return report
+        if loose_kind == "database":
+            dest.mkdir(parents=True, exist_ok=True)
+            rows, db_flags, sql_only = parse_database(item, dest, collection=name)
+            if sql_only or "encrypted_database" in db_flags:
+                report = queued_report(item, name, loose_kind,
+                                       list(loose_flags) + list(db_flags), archive_sha256)
+                if sql_only:
+                    report["plan"] = plan_stages("database", format="sql_dump")
+                report["results"] = str(dest)
+                report["database_rows"] = len(rows)
+            else:
+                report = {"script_version": SCRIPT_VERSION, "collection": name, "status": "ok",
+                          "host": name, "kind": "database", "archive": item.name,
+                          "archive_sha256": archive_sha256, "source": str(item),
+                          "extract": None, "results": str(dest), "completed_at": utc_now(),
+                          "plan": plan_stages("database"), "flags": list(loose_flags) + list(db_flags),
+                          "users": [], "user_count": 0, "conn_rows": 0, "sys_rows": 0,
+                          "history_rows": 0, "esxi_hits": 0, "linux_hits": 0,
+                          "database_rows": len(rows), "windows": None,
+                          "digest": {"files": 1, "sha256": archive_sha256} if archive_sha256 else {"files": 0, "sha256": None}}
+            write_marker(dest, report)
+            (out_root / f"{name}.COMPLETE").write_text(json.dumps(report, indent=2), encoding="utf-8")
+            return report
+        if loose_kind in ("network_flow", "zeek"):
+            # Loose flow/zeek file: parse in place (stdlib), no extraction.
+            dest.mkdir(parents=True, exist_ok=True)
+            counts = parse_network_file(item, dest, loose_kind, name)
+            report = {"script_version": SCRIPT_VERSION, "collection": name,
+                      "status": "ok", "host": name, "kind": loose_kind,
+                      "archive": item.name, "archive_sha256": archive_sha256,
+                      "source": str(item), "results": str(dest),
+                      "completed_at": utc_now(), "plan": plan_stages(loose_kind),
+                      "users": [], "user_count": 0, "windows": None,
+                      "flow_rows": counts.get("flow_rows", 0),
+                      "zeek_rows": counts.get("zeek_rows", 0),
+                      "network_malformed": counts.get("malformed", 0)}
+            if loose_flags:
+                report["flags"] = loose_flags
+            write_marker(dest, report)
+            return report
+        if loose_kind == "browser_artifacts":
+            dest.mkdir(parents=True, exist_ok=True)
+            counts = parse_browser_file(item, dest, name)
+            report = {"script_version": SCRIPT_VERSION, "collection": name, "status": "ok",
+                      "host": name, "kind": loose_kind, "archive": item.name,
+                      "archive_sha256": archive_sha256, "source": str(item),
+                      "extract": None, "results": str(dest), "completed_at": utc_now(),
+                      "plan": plan_stages(loose_kind), "users": [], "user_count": 0,
+                      "conn_rows": 0, "sys_rows": 0, "history_rows": counts["history"],
+                      "esxi_hits": 0, "linux_hits": 0, "windows": None,
+                      "browser_counts": counts,
+                      "digest": {"files": 1, "sha256": archive_sha256} if archive_sha256 else {"files": 0, "sha256": None}}
+            if loose_flags or counts["flags"]:
+                report["flags"] = list(dict.fromkeys(loose_flags + counts["flags"]))
+            write_marker(dest, report)
+            return report
+        if loose_kind == "mobile_backup":
+            # Hash + inventory only; mobile_parse runs on the Linux worker.
+            dest.mkdir(parents=True, exist_ok=True)
+            write_mobile_inventory(dest, name, item, loose_flags)
+            report = queued_report(item, name, loose_kind, loose_flags, archive_sha256)
+            report["results"] = str(dest)
+            write_marker(dest, report)
+            (out_root / f"{name}.COMPLETE").write_text(
+                json.dumps(report, indent=2), encoding="utf-8")
+            return report
+        if loose_kind in ("disk_image", "memory_image", "network_pcap"):
             dest.mkdir(parents=True, exist_ok=True)
             report = queued_report(item, name, loose_kind, loose_flags, archive_sha256)
             report["results"] = str(dest)
@@ -1245,11 +3147,58 @@ def process_one(item: Path, unzip_root: Path, out_root: Path, force_reprocess: b
         if item.is_dir() and not (unzip_root / name).exists():
             extract = item
     kind, kind_flags = classify_with_flags(extract, item.name)
-    if kind in ("disk_image", "memory_image"):
-        # Image inside an archive/dir: queue (no UAC/Windows parsing) and
+    if kind == "container_image":
+        # Extracted tree (e.g. zip): inventory in place, queue; no layer
+        # extraction beyond what the archive already unpacked.
+        dest.mkdir(parents=True, exist_ok=True)
+        rows, c_flags = container_inventory(extract, name, archive_sha256)
+        write_container_inventory(dest / "container_inventory.csv", rows)
+        report = queued_report(item, name, kind, list(kind_flags) + list(c_flags),
+                               archive_sha256)
+        report["results"] = str(dest)
+        report["extract"] = str(extract)
+        report["digest"] = tree_digest(extract)
+        report["container_rows"] = len(rows)
+        write_marker(dest, report)
+        (out_root / f"{name}.COMPLETE").write_text(
+            json.dumps(report, indent=2), encoding="utf-8")
+        return report
+    if kind == "database":
+        dest.mkdir(parents=True, exist_ok=True)
+        rows, db_flags, sql_only = parse_database(extract, dest, collection=name)
+        if sql_only or "encrypted_database" in db_flags:
+            report = queued_report(item, name, kind, list(kind_flags) + list(db_flags),
+                                   archive_sha256)
+            if sql_only:
+                report["plan"] = plan_stages("database", format="sql_dump")
+            report["results"] = str(dest)
+            report["extract"] = str(extract)
+            report["digest"] = tree_digest(extract)
+            report["database_rows"] = len(rows)
+            write_marker(dest, report)
+            (out_root / f"{name}.COMPLETE").write_text(
+                json.dumps(report, indent=2), encoding="utf-8")
+            return report
+        # SQLite tree: fall through to the shared ok-report path below.
+        _db_rows, _db_flags = len(rows), db_flags
+    if kind in ("disk_image", "memory_image", "network_pcap"):
+        # Image/pcap inside an archive/dir: queue (no UAC/Windows parsing) and
         # return; extraction already happened for archives, loose files
         # never reach here. Same queued-marker shape as the loose path.
         dest.mkdir(parents=True, exist_ok=True)
+        report = queued_report(item, name, kind, kind_flags, archive_sha256)
+        report["results"] = str(dest)
+        report["extract"] = str(extract)
+        report["digest"] = tree_digest(extract)
+        write_marker(dest, report)
+        (out_root / f"{name}.COMPLETE").write_text(
+            json.dumps(report, indent=2), encoding="utf-8")
+        return report
+    if kind == "mobile_backup":
+        # Inventory + hash only on the Windows mill; Manifest.db mapping
+        # and .ab listing are the Linux worker's mobile_parse stage.
+        dest.mkdir(parents=True, exist_ok=True)
+        write_mobile_inventory(dest, name, extract, kind_flags)
         report = queued_report(item, name, kind, kind_flags, archive_sha256)
         report["results"] = str(dest)
         report["extract"] = str(extract)
@@ -1271,6 +3220,34 @@ def process_one(item: Path, unzip_root: Path, out_root: Path, force_reprocess: b
         "windows": None,
     }
     report["digest"] = tree_digest(extract)
+    if plan["network_logs"] == "run":
+        counts = parse_network_logs(extract, dest, kind, name)
+        report["flow_rows"] = counts["flow_rows"]
+        report["zeek_rows"] = counts["zeek_rows"]
+        report["network_malformed"] = counts["malformed"]
+        if kind_flags:
+            report["flags"] = kind_flags
+        users = collect_users(extract, [])
+        report["users"] = users
+        report["user_count"] = len(users)
+        write_marker(dest, report)
+        return report
+    if plan["email_parse"] == "run":
+        counts = parse_email_logs(extract, dest, name)
+        report["email_rows"] = counts["email_rows"]
+        report["email_attachments"] = counts["email_attachments"]
+        report["email_queued"] = counts["email_queued"]
+        report["email_malformed"] = counts["email_malformed"]
+        if counts["email_rows"] == 0 and counts["email_queued"]:
+            report["status"] = "queued"
+            report["plan"]["email_parse"] = "queued"
+        if kind_flags:
+            report["flags"] = kind_flags
+        users = collect_users(extract, [])
+        report["users"] = users
+        report["user_count"] = len(users)
+        write_marker(dest, report)
+        return report
     extra: list[str] = []
     if kind in WINDOWS_KINDS:
         report["windows"] = "queued"
@@ -1285,6 +3262,12 @@ def process_one(item: Path, unzip_root: Path, out_root: Path, force_reprocess: b
         report["synology_counts"] = syn_counts
         report["conn_rows"] = syn_counts.get("SYNOCONNDB", 0)
         report["sys_rows"] = syn_counts.get("SYNOSYSDB", 0) + syn_counts.get("SYNOSYSLOGDB", 0)
+    if plan["browser_sqlite"] == "run":
+        browser_counts = parse_browser_sqlite(extract, dest, name)
+        report["browser_counts"] = browser_counts
+        report["history_rows"] = browser_counts["history"]
+        if kind_flags or browser_counts["flags"]:
+            report["flags"] = list(dict.fromkeys(kind_flags + browser_counts["flags"]))
     if plan["esxi_logs"] == "run":
         hits = parse_esxi(extract)
         report["esxi_hits"] = len(hits)
@@ -1299,6 +3282,15 @@ def process_one(item: Path, unzip_root: Path, out_root: Path, force_reprocess: b
         report["linux_hits"] = len(linux)
         write_rows(dest / "linux_ir_signals.csv", linux)
         extra.extend(h.get("user", "") for h in linux)
+    if plan["identity_logs"] == "run":
+        id_rows, id_flags = parse_identity(extract, dest, collection=name)
+        report["identity_rows"] = len(id_rows)
+        if id_flags:
+            report["flags"] = list(id_flags)
+    if kind == "database":
+        report["database_rows"] = _db_rows
+        if _db_flags:
+            report["flags"] = list(_db_flags)
     users = collect_users(extract, extra)
     report["users"] = users
     report["user_count"] = len(users)
@@ -1365,7 +3357,7 @@ def discover(source: Path) -> list[Path]:
                     # Loose evidence: accept only when a probe confirms a
                     # kind (magic / extension / cloud shape). Stray
                     # notes.json / .csv / .gz are never collections.
-                    if any(suf == s or suf.endswith(s) for s in LOOSE_SUFFIXES):
+                    if any(suf == s or suf.endswith(s) for s in LOOSE_SUFFIXES) or low in BROWSER_BASENAMES:
                         kind, _flags = classify_loose_file(p)
                         if kind:
                             add(p)

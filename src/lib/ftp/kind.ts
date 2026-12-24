@@ -30,6 +30,24 @@ export function kindLabel(kind: CollectionKind): string {
       return "Cloud · GCP";
     case "cloud_m365":
       return "Cloud · M365";
+    case "network_pcap":
+      return "Network · PCAP";
+    case "network_flow":
+      return "Network · Flow";
+    case "zeek":
+      return "Zeek";
+    case "email_mailbox":
+      return "Email · Mailbox";
+    case "browser_artifacts":
+      return "Browser Artifacts";
+    case "mobile_backup":
+      return "Mobile Backup";
+    case "identity_logs":
+      return "Identity Logs";
+    case "container_image":
+      return "Container Image";
+    case "database":
+      return "Database";
     default:
       return "Unclassified";
   }
@@ -39,7 +57,7 @@ export function kindLabel(kind: CollectionKind): string {
  *  no new CSS. Queued-for-Linux-worker kinds use `warn`; everything
  *  classified uses `kind`; unclassified uses `default`. */
 export function kindBadgeClass(kind: CollectionKind): string {
-  if (kind === "disk_image" || kind === "memory_image") return "bg-warn/20 text-warn";
+  if (kind === "disk_image" || kind === "memory_image" || kind === "network_pcap" || kind === "network_flow" || kind === "zeek" || kind === "email_mailbox" || kind === "browser_artifacts" || kind === "mobile_backup" || kind === "identity_logs" || kind === "container_image" || kind === "database") return "bg-warn/20 text-warn";
   if (kind === "unknown") return "bg-surface-2 text-muted";
   return "bg-accent/15 text-fg";
 }

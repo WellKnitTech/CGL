@@ -21,6 +21,16 @@ const LABEL: Record<StageId, string> = {
   cloud_jsonl: "Cloud JSONL",
   linux: "Linux Worker",
   velo_unzip: "Velo Unzip",
+  pcap_summary: "PCAP Summary",
+  flow_parse: "Flow Parse",
+  zeek_parse: "Zeek Parse",
+  email_parse: "Email Parse",
+  browser_sqlite: "Browser SQLite",
+  mobile_parse: "Mobile Parse",
+  network_logs: "Network Logs",
+  identity_logs: "Identity Logs",
+  container_inventory: "Container Inventory",
+  database_dump: "Database Dump",
   digest: "Digest",
 };
 

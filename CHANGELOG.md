@@ -7,6 +7,26 @@ section as the GitHub Release notes.
 
 ## [Unreleased]
 
+### Added
+
+- **Evidence-expansion kinds (I1–I8)** — 9 new collection kinds on the
+  stdlib-only Windows mill, each writing `CSVOutput/<collection-name>/*.csv`
+  and never running Hayabusa/RECmd/EZ: `network_flow` + `zeek`
+  (`network_flows.csv`, `zeek_<path>.csv`), `email_mailbox`
+  (`.mbox`/`.eml` → `email_messages.csv` / `email_attachments.csv`),
+  `browser_artifacts` (read-only SQLite copy, allowlisted tables →
+  `browser_history.csv` / `browser_downloads.csv` / `browser_cookies.csv`),
+  `identity_logs` (Okta / Google Workspace / Entra → `identity_events.csv`),
+  and `database` (SQLite schema-only → `database_tables.csv`).
+  `network_pcap`, `mobile_backup`, and `container_image` are hash/list-only
+  inventories queued for the worker. Workbench: kind/stage labels, 9
+  fictional demo cases (`cbravo` only), and artifact surfacing for the new
+  CSV outputs. See `docs/evidence-expansion-spec.md`.
+- **Evidence-expansion limitations** — no pcap dissection, binary
+  NetFlow/IPFIX, Parquet, PST/OST/EDB/MSG parsing, encrypted backups,
+  container layer unpacking, or database row content; those formats queue
+  or flag instead of parsing (spec §6).
+
 ### Security
 
 - **Dependabot alerts cleared (15 → 0 open)** — `vite` 8.3.5 → 8.4.5,

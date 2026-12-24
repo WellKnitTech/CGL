@@ -128,6 +128,29 @@ export function runPipeline(cas: DemoCase): PipelineResult {
   for (const id of ["image_probe", "sleuth_kit", "volatility", "plaso_timeline", "linux", "velo_unzip"] as StageId[]) {
     stages[id] = "skipped";
   }
+  // New-kind stages (evidence expansion): the demo has no TS parser for
+  // these, so never fabricate rows. A `run` stage is shown as success
+  // only when a source file of the kind is present (the mill parses it;
+  // the demo surfaces the expected CSV names with rows 0). Queued stages
+  // stay skipped and are flagged below via queuedFlags.
+  const NEW_KIND_STAGES: Record<string, StageId> = {
+    network_pcap: "pcap_summary",
+    network_flow: "network_logs",
+    zeek: "network_logs",
+    email_mailbox: "email_parse",
+    browser_artifacts: "browser_sqlite",
+    mobile_backup: "mobile_parse",
+    identity_logs: "identity_logs",
+    container_image: "container_inventory",
+    database: "database_dump",
+  };
+  const newStage = NEW_KIND_STAGES[kind];
+  if (newStage) {
+    stages[newStage] = plan[newStage] === "run" ? "success" : "skipped";
+    for (const id of ["pcap_summary", "flow_parse", "zeek_parse", "email_parse", "browser_sqlite", "mobile_parse", "network_logs", "identity_logs", "container_inventory", "database_dump"] as StageId[]) {
+      if (id !== newStage && stages[id] === "idle") stages[id] = "skipped";
+    }
+  }
   const queuedFlags = (Object.entries(plan) as [StageId, string][])
     .filter(([, v]) => v === "queued")
     .map(([id]) => ({
@@ -135,6 +158,9 @@ export function runPipeline(cas: DemoCase): PipelineResult {
       severity: "info" as const,
       message: `${id} queued for the Linux worker; recorded as skipped on the Windows mill.`,
     }));
+  for (const [id, v] of Object.entries(stages) as [StageId, StageStatus][]) {
+    if (v === "idle") stages[id] = "skipped";
+  }
   stages.digest = "success";
 
   const extra = [
@@ -160,7 +186,23 @@ export function runPipeline(cas: DemoCase): PipelineResult {
             ? "Synology UAC: .SYNOCONNDB/.SYNOSYSDB → CSV, ash/bash history, Linux IR logs. Hayabusa skipped."
             : kind === "uac_esxi"
               ? "ESXi UAC: hostd/shell/vmkernel signals. Hayabusa/RECmd skipped."
-              : "Unix UAC: auth/syslog/audit/history. Hayabusa skipped.";
+              : kind === "network_pcap"
+                ? "PCAP: hash in place, queued. Never dissected on the Windows mill."
+                : kind === "network_flow" || kind === "zeek"
+                  ? "Network logs: stdlib parse → network_flows.csv / zeek_<path>.csv. Hayabusa/RECmd/EZ skipped."
+                  : kind === "email_mailbox"
+                    ? "Email: .mbox/.eml → email_messages.csv / email_attachments.csv; binary PST/OST/EDB/MSG queued per-file."
+                    : kind === "browser_artifacts"
+                      ? "Browser: read-only SQLite copy, allowlisted tables → browser_*.csv. Hayabusa/RECmd/EZ skipped."
+                      : kind === "mobile_backup"
+                        ? "Mobile backup: hash-only inventory; queued for the worker. Never extracted or decrypted."
+                        : kind === "identity_logs"
+                          ? "Identity logs: stdlib JSON/JSONL/CSV → identity_events.csv. Hayabusa/RECmd/EZ skipped."
+                          : kind === "container_image"
+                            ? "Container image: list-only tar inventory → container_inventory.csv. Layers never unpacked."
+                            : kind === "database"
+                              ? "Database: SQLite schema-only → database_tables.csv; .sql dumps queued. No row content."
+                              : "Unix UAC: auth/syslog/audit/history. Hayabusa skipped.";
 
   const base = {
     kind,
