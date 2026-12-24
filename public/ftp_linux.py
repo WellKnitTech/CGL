@@ -374,10 +374,23 @@ def parse_mmls(text: str) -> list[dict[str, str]]:
     rows = []
     for line in text.splitlines():
         parts = line.split()
-        if len(parts) < 5 or not parts[0].isdigit() or not parts[1].isdigit() or not parts[3].isdigit():
+        # Real mmls: "002:  000:000   0000002048   0000032767   0000030720   Linux (0x83)"
+        # (slot, start:end CHS, start, end, length, desc). Older/fake output
+        # omits the CHS column: "1 0000002048 0000004095 0000002048 Linux".
+        # Header rows ("000: Meta ...", "001: ------- ...") are skipped by
+        # the digit checks below.
+        if len(parts) < 5 or not parts[0].rstrip(":").isdigit():
             continue
-        rows.append({"partition": parts[0], "offset": parts[1], "length": parts[3],
-                     "desc": " ".join(parts[4:]), "flags": ""})
+        if ":" in parts[1]:
+            if len(parts) < 6 or not parts[2].isdigit() or not parts[4].isdigit():
+                continue
+            rows.append({"partition": parts[0].rstrip(":"), "offset": parts[2],
+                         "length": parts[4], "desc": " ".join(parts[5:]), "flags": ""})
+        else:
+            if not parts[1].isdigit() or not parts[3].isdigit():
+                continue
+            rows.append({"partition": parts[0].rstrip(":"), "offset": parts[1],
+                         "length": parts[3], "desc": " ".join(parts[4:]), "flags": ""})
     return rows
 
 
@@ -389,7 +402,9 @@ def parse_fsstat(text: str) -> dict[str, str]:
             "volume_name": val(r"Volume Name:\s*(.+)")}
 
 
-_DATE_RE = re.compile(r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4}")
+_DATE_RE = re.compile(
+    r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4}"
+    r"|\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s*\(UTC\)")
 
 
 def parse_fls(text: str) -> list[dict[str, str]]:
@@ -397,12 +412,30 @@ def parse_fls(text: str) -> list[dict[str, str]]:
     for line in text.splitlines():
         deleted = line.startswith("*")
         body = line.lstrip("*")
-        m = re.match(r"(\S+)\s+(\d+):[^\s]*\s+(\d+)\s+(.*)$", body)
+        m = re.match(r"(\S+)\s+(\d+):[^\s]*\s+(.*)$", body)
         if not m:
             continue
-        mode, inode, size, rest = m.groups()
+        mode, inode, rest = m.groups()
         dates = _DATE_RE.findall(rest)
-        path = rest.split()[-1] if rest.split() else ""
+        first_date = _DATE_RE.search(rest)
+        path, size = "", ""
+        if first_date:
+            head = rest[:first_date.start()].split()
+            if len(head) == 1 and head[0].isdigit():
+                # Legacy/fake layout: "<size> <one date> <path>".
+                size = head[0]
+                path = rest.split()[-1] if rest.split() else ""
+            elif head:
+                # Real fls -l layout: "<path> <4 dates> <size> <uid> <gid>".
+                path = head[0]
+                # Size is the first numeric token after the last date.
+                last_date = list(_DATE_RE.finditer(rest))[-1]
+                after = rest[last_date.end():].split()
+                size = after[0] if after and after[0].isdigit() else ""
+        else:
+            # No parseable date (e.g. $OrphanFiles): path is the first token.
+            tokens = rest.split()
+            path = tokens[0] if tokens else ""
         rows.append({"path": path, "inode": inode, "size": size, "mode": mode,
                      "atime": dates[1] if len(dates) > 1 else "",
                      "mtime": dates[0] if dates else "",

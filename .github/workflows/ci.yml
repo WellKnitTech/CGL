@@ -58,6 +58,9 @@ jobs:
       - name: Run Python mill tests
         run: python3 -m unittest discover -s public -p 'test_*.py' -v
 
+      - name: Run analysis fixture tests
+        run: python3 -m unittest discover -s analysis -p 'test_*.py' -v
+
   python310:
     name: Python 3.10 floor
     runs-on: ubuntu-latest
@@ -106,3 +109,43 @@ jobs:
           # docker run exits non-zero if any tool is missing; also assert
           # the explicit all_present flag in the JSON report.
           grep -q '"all_present": true' <<<"$output"
+
+      # Real ext4 smoke test: build a tiny partitioned ext4 image on the
+      # runner (e2fsprogs only; no loop mount), queue it, and run the
+      # real ftp_linux.py disk stage inside the built container. The
+      # assertion script checks only the Sleuth Kit stage + marker;
+      # Plaso is left enabled and its outcome is not asserted (it is
+      # independent of TSK status in process_disk).
+      - name: Install e2fsprogs (fixture creation)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y e2fsprogs
+
+      - name: Create ext4 smoke fixture and queued marker
+        run: |
+          smoke=/tmp/cgl-ext4-smoke
+          mkdir -p "$smoke/src" "$smoke/out" "$smoke/unzip"
+          python3 analysis/make_ext4_smoke_fixture.py --output "$smoke/src/ext4-smoke.raw"
+          python3 - "$smoke/out/ext4-smoke.COMPLETE" <<'PY'
+          import json, sys
+          json.dump({"script_version": "5.1.0", "collection": "ext4-smoke",
+                     "status": "queued", "kind": "disk_image",
+                     "source": "ext4-smoke.raw", "archive": "ext4-smoke.raw",
+                     "plan": {"linux": "queued"}, "flags": []},
+                    open(sys.argv[1], "w"))
+          PY
+
+      - name: Run disk stage in the built container
+        run: |
+          smoke=/tmp/cgl-ext4-smoke
+          docker run --rm \
+            -v "$smoke/src:/work/src:ro" \
+            -v "$smoke/out:/work/out:rw" \
+            -v "$smoke/unzip:/work/unzip:rw" \
+            cgl-analysis python3 /opt/cgl/ftp_linux.py \
+              --source /work/src --out /work/out --unzip /work/unzip -v
+
+      - name: Assert Sleuth Kit output and marker
+        run: |
+          python3 analysis/check_ext4_smoke.py \
+            --out /tmp/cgl-ext4-smoke/out --unzip /tmp/cgl-ext4-smoke/unzip

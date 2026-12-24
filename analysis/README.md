@@ -25,6 +25,18 @@ docker run --rm cgl-analysis python3 /opt/cgl/ftp_linux.py --version
 The build also runs `--doctor` as a smoke check, so a broken tool
 install fails the build.
 
+## Ext4 smoke test
+
+CI (`analysis-container` job) regenerates a tiny partitioned ext4
+image with `analysis/make_ext4_smoke_fixture.py` (e2fsprogs only, no
+loop mount), queues it, and runs the real `ftp_linux.py` disk stage
+inside the built container. `analysis/check_ext4_smoke.py` then
+asserts the Sleuth Kit contract: marker `status: ok` with
+`stages.sleuth_kit: success`, planted rows in `fls.csv`, an ext entry
+in `filesystems.csv`, and byte-identical icat output for the
+allowlisted files. Plaso runs but its outcome is not asserted — it is
+independent of TSK status. The image is never committed.
+
 ## Contents (pinned)
 
 | Tool | Source | Version |

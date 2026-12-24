@@ -223,6 +223,43 @@ class DiskStageFakeTools(unittest.TestCase):
         for no in ["/bin/ls", "etc/hostname", "home/cbravo/.ssh/id_rsa", "var/log/app.log", "root/.zsh_history"]:
             self.assertFalse(mill.is_allowlisted(no), no)
 
+    def test_parse_mmls_real_tsk_output(self):
+        # Captured from real Sleuth Kit 4.12.1 mmls on the ext4 smoke
+        # fixture (slot "002:", CHS column "000:000"). Meta/Unallocated
+        # rows must not become partitions.
+        text = """DOS Partition Table
+Offset Sector: 0
+Units are in 512-byte sectors
+
+      Slot      Start        End          Length       Description
+000:  Meta      0000000000   0000000000   0000000001   Primary Table (#0)
+001:  -------   0000000000   0000002047   0000002048   Unallocated
+002:  000:000   0000002048   0000032767   0000030720   Linux (0x83)
+"""
+        rows = mill.parse_mmls(text)
+        self.assertEqual(rows, [{"partition": "002", "offset": "0000002048",
+                                 "length": "0000030720", "desc": "Linux (0x83)",
+                                 "flags": ""}])
+
+    def test_parse_fls_real_tsk_output(self):
+        # Captured from real Sleuth Kit 4.12.1 `fls -r -p -l` on the
+        # ext4 smoke fixture: path first, four dates, then size/uid/gid.
+        text = ("r/r 17:\thome/cbravo/.bash_history\t2026-12-24 08:27:25 (UTC)\t"
+                "2026-12-24 08:27:25 (UTC)\t2026-12-24 08:27:25 (UTC)\t"
+                "2026-12-24 08:27:25 (UTC)\t15\t10000\t10000\n"
+                "*r/r 18:\tplanted.txt\t2026-12-24 08:27:25 (UTC)\t"
+                "2026-12-24 08:27:25 (UTC)\t2026-12-24 08:27:25 (UTC)\t"
+                "2026-12-24 08:27:25 (UTC)\t23\t10000\t10000\n")
+        rows = mill.parse_fls(text)
+        self.assertEqual(rows[0]["path"], "home/cbravo/.bash_history")
+        self.assertEqual(rows[0]["inode"], "17")
+        self.assertEqual(rows[0]["size"], "15")
+        self.assertEqual(rows[0]["mtime"], "2026-12-24 08:27:25 (UTC)")
+        self.assertEqual(rows[0]["deleted"], "false")
+        self.assertEqual(rows[1]["path"], "planted.txt")
+        self.assertEqual(rows[1]["size"], "23")
+        self.assertEqual(rows[1]["deleted"], "true")
+
     def test_parse_fls_deleted_and_dates(self):
         rows = mill.parse_fls("*r/r 14:0.0:0:0:0 2048 Thu Jan  1 00:00:00 1970 /var/log/auth.log\n")
         self.assertEqual(rows[0]["deleted"], "true")
