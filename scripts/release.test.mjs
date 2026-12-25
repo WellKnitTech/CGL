@@ -41,7 +41,7 @@ test("collectReleaseFiles on the real tree has required entry points and no test
 });
 
 test("versions agree on the real tree", () => {
-  assert.equal(checkVersions(ROOT), "5.1.1");
+  assert.equal(checkVersions(ROOT), "5.2.0");
 });
 
 test("version mismatch fails loudly", () => {
