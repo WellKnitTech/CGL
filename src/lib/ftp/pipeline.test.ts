@@ -231,6 +231,30 @@ describe("ftp 5.0 auto mill", () => {
     assert.equal(p.json_csv, "skip");
   });
 
+  it("identity_logs runs identity_logs, skips Windows/UAC/cloud stages", () => {
+    const p = planStages("identity_logs");
+    assert.equal(p.identity_logs, "run");
+    for (const s of ["hayabusa", "recmd", "json_csv", "ez_tools", "cloud_jsonl", "linux_common", "linux_logs", "synology_sqlite", "esxi_logs"] as const) {
+      assert.equal(p[s], "skip", s);
+    }
+  });
+
+  it("database runs database_dump, skips Windows/UAC/cloud stages", () => {
+    const p = planStages("database");
+    assert.equal(p.database_dump, "run");
+    for (const s of ["hayabusa", "recmd", "json_csv", "ez_tools", "cloud_jsonl", "linux_common", "linux_logs", "synology_sqlite", "esxi_logs"] as const) {
+      assert.equal(p[s], "skip", s);
+    }
+  });
+
+  it("container_image queues container_inventory, skips Windows/UAC/cloud stages", () => {
+    const p = planStages("container_image");
+    assert.equal(p.container_inventory, "queued");
+    for (const s of ["hayabusa", "recmd", "json_csv", "ez_tools", "cloud_jsonl", "linux_common", "linux_logs", "synology_sqlite", "esxi_logs"] as const) {
+      assert.equal(p[s], "skip", s);
+    }
+  });
+
   it("cloud kinds run cloud_jsonl, queue plaso, skip Hayabusa", () => {
     for (const kind of ["cloud_aws", "cloud_azure", "cloud_gcp", "cloud_m365"] as const) {
       const p = planStages(kind);
@@ -239,6 +263,47 @@ describe("ftp 5.0 auto mill", () => {
       assert.equal(p.hayabusa, "skip", kind);
       assert.equal(p.json_csv, "skip", kind);
       assert.equal(p.linux, "skip", kind);
+    }
+  });
+
+  it("network_pcap queues pcap_summary, skips Windows/UAC/EZ stages", () => {
+    const p = planStages("network_pcap");
+    assert.equal(p.pcap_summary, "queued");
+    for (const s of ["json_csv", "recmd", "hayabusa", "ez_tools", "linux_common", "linux_logs", "linux"] as const) {
+      assert.equal(p[s], "skip", s);
+    }
+  });
+
+  it("mobile_backup queues mobile_parse, skips Windows/UAC/EZ stages", () => {
+    const p = planStages("mobile_backup");
+    assert.equal(p.mobile_parse, "queued");
+    for (const s of ["json_csv", "recmd", "hayabusa", "ez_tools", "linux_common", "linux_logs", "linux"] as const) {
+      assert.equal(p[s], "skip", s);
+    }
+  });
+
+  it("browser_artifacts runs browser_sqlite, skips Windows/UAC/EZ stages", () => {
+    const p = planStages("browser_artifacts");
+    assert.equal(p.browser_sqlite, "run");
+    for (const s of ["json_csv", "recmd", "hayabusa", "ez_tools", "linux_common", "linux_logs", "linux"] as const) {
+      assert.equal(p[s], "skip", s);
+    }
+  });
+
+  it("network_flow and zeek run network_logs only (no Windows/UAC stages)", () => {
+    for (const kind of ["network_flow", "zeek"] as const) {
+      const p = planStages(kind);
+      assert.equal(p.network_logs, "run", kind);
+      for (const s of ["json_csv", "recmd", "hayabusa", "ez_tools", "linux_common", "linux_logs", "linux"] as const)
+        assert.equal(p[s], "skip", `${kind}:${s}`);
+    }
+  });
+
+  it("email_mailbox runs email_parse, skips Windows/UAC/EZ stages", () => {
+    const p = planStages("email_mailbox");
+    assert.equal(p.email_parse, "run");
+    for (const s of ["json_csv", "recmd", "hayabusa", "ez_tools", "linux_common", "linux_logs", "linux"] as const) {
+      assert.equal(p[s], "skip", s);
     }
   });
 
@@ -331,6 +396,37 @@ describe("ftp 5.0 auto mill", () => {
     }
     assert.equal(disk.stages.sleuth_kit, "skipped");
     assert.equal(mem.stages.volatility, "skipped");
+  });
+
+  it("evidence-expansion demos classify, gate Windows stages, and surface CSV outputs", () => {
+    const cases: [string, string, string, string[]][] = [
+      ["pcap-01", "network_pcap", "pcap_summary", ["pcap_inventory.csv"]],
+      ["flow-01", "network_flow", "network_logs", ["network_flows.csv"]],
+      ["zeek-01", "zeek", "network_logs", ["zeek_conn.csv"]],
+      ["mail-01", "email_mailbox", "email_parse", ["email_messages.csv", "email_attachments.csv"]],
+      ["browser-01", "browser_artifacts", "browser_sqlite", ["browser_history.csv", "browser_downloads.csv", "browser_cookies.csv"]],
+      ["identity-01", "identity_logs", "identity_logs", ["identity_events.csv"]],
+      ["mobile-01", "mobile_backup", "mobile_parse", ["mobile_backup_inventory.csv"]],
+      ["container-01", "container_image", "container_inventory", ["container_inventory.csv"]],
+      ["db-01", "database", "database_dump", ["database_tables.csv"]],
+    ];
+    for (const [id, kind, stage, outs] of cases) {
+      const r = runPipeline(DEMO_CASES.find((c) => c.id === id)!);
+      assert.equal(r.kind, kind, id);
+      for (const s of ["json_csv", "recmd", "hayabusa", "ez_tools", "linux_common", "linux_logs", "synology_sqlite"] as const) {
+        assert.equal(r.stages[s], "skipped", `${id} ${s}`);
+      }
+      // Queued stages stay skipped; run stages surface as success in the
+      // demo preview (rows stay 0 — the demo has no parser).
+      assert.equal(r.stages[stage as never], ["pcap_summary", "mobile_parse", "container_inventory"].includes(stage) ? "skipped" : "success", `${id} ${stage}`);
+      for (const o of outs) {
+        const a = r.artifacts.find((x) => x.outFile === o);
+        assert.ok(a, `${id} ${o}`);
+        assert.equal(a!.rows, 0, `${id} ${o} rows`);
+        assert.equal(a!.collection, r.collection, `${id} ${o} collection`);
+      }
+      assert.ok(r.artifacts.every((a) => a.rows === 0), `${id} no fabricated rows`);
+    }
   });
 
   it("fleet inventory tracks hostnames and cross-OS users", () => {

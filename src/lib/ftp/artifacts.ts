@@ -122,5 +122,63 @@ export function catalogArtifacts(r: PipelineResult): ParsedArtifact[] {
       });
     }
   }
+  // Evidence-expansion kinds: surface the mill's canonical CSV output
+  // names (verified against public/ftp_5_0.py). rows stays 0 — the demo
+  // has no parser for these kinds, so never fabricate a row count.
+  // present=true only for `run` stages; queued kinds (pcap/mobile/
+  // container) are shown as expected-but-not-produced (present=false).
+  const pushNew = (path: string, outFileName: string, label: string, stage: StageId, present: boolean) => {
+    out.push({ id: `${host}::${path}::${outFileName}`, collection, host, path, outFile: outFileName, label, family: "evidence", stage, rows: 0, present });
+  };
+  const firstFile = (pred: (p: string) => boolean) => r.files.find((f) => pred(f.path.replace(/\\/g, "/").toLowerCase()))?.path;
+  switch (r.kind) {
+    case "email_mailbox": {
+      const src = firstFile((p) => /\.(mbox|eml)$/.test(p));
+      if (src) { pushNew(src, "email_messages.csv", "Email messages", "email_parse", true); pushNew(src, "email_attachments.csv", "Email attachments", "email_parse", true); }
+      break;
+    }
+    case "browser_artifacts": {
+      const src = firstFile((p) => /(^|\/)(history|history\.db|cookies|cookies\.sqlite|places\.sqlite)$/.test(p));
+      if (src) { pushNew(src, "browser_history.csv", "Browser history", "browser_sqlite", true); pushNew(src, "browser_downloads.csv", "Browser downloads", "browser_sqlite", true); pushNew(src, "browser_cookies.csv", "Browser cookies", "browser_sqlite", true); }
+      break;
+    }
+    case "identity_logs": {
+      const src = firstFile((p) => /\.(json|jsonl|csv)$/.test(p));
+      if (src) pushNew(src, "identity_events.csv", "Identity events", "identity_logs", true);
+      break;
+    }
+    case "network_flow": {
+      const src = firstFile((p) => /\.(txt|log|csv|json|jsonl|ipfix|nfcapd)$/.test(p));
+      if (src) pushNew(src, "network_flows.csv", "Network flows", "network_logs", true);
+      break;
+    }
+    case "zeek": {
+      for (const f of r.files) {
+        const base = f.path.replace(/\\/g, "/").split("/").pop() ?? "";
+        if (/\.log$/i.test(base)) pushNew(f.path, `zeek_${base.replace(/\.log$/i, "")}.csv`, `Zeek ${base.replace(/\.log$/i, "")}`, "network_logs", true);
+      }
+      break;
+    }
+    case "database": {
+      const src = firstFile((p) => /\.(db|sqlite|db3|sql)$/.test(p));
+      if (src) pushNew(src, "database_tables.csv", "Database tables", "database_dump", true);
+      break;
+    }
+    case "network_pcap": {
+      const src = firstFile((p) => /\.(pcap|pcapng)$/.test(p));
+      if (src) pushNew(src, "pcap_inventory.csv", "PCAP inventory (queued)", "pcap_summary", false);
+      break;
+    }
+    case "mobile_backup": {
+      const src = firstFile((p) => /(manifest\.db|info\.plist)$/.test(p));
+      if (src) pushNew(src, "mobile_backup_inventory.csv", "Mobile backup inventory (queued)", "mobile_parse", false);
+      break;
+    }
+    case "container_image": {
+      const src = firstFile((p) => p === "oci-layout" || p === "index.json" || p === "manifest.json");
+      if (src) pushNew(src, "container_inventory.csv", "Container inventory (queued)", "container_inventory", false);
+      break;
+    }
+  }
   return out;
 }

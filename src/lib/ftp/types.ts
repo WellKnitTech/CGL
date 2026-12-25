@@ -13,6 +13,15 @@ export type CollectionKind =
   | "cloud_m365"
   | "velo_files"
   | "velo_offline"
+  | "network_pcap"
+  | "network_flow"
+  | "zeek"
+  | "email_mailbox"
+  | "browser_artifacts"
+  | "mobile_backup"
+  | "identity_logs"
+  | "container_image"
+  | "database"
   | "unknown";
 
 export type StageId =
@@ -33,6 +42,16 @@ export type StageId =
   | "cloud_jsonl"
   | "linux"
   | "velo_unzip"
+  | "pcap_summary"
+  | "flow_parse"
+  | "zeek_parse"
+  | "email_parse"
+  | "browser_sqlite"
+  | "mobile_parse"
+  | "network_logs"
+  | "identity_logs"
+  | "container_inventory"
+  | "database_dump"
   | "digest";
 
 /** Plan value: "queued" means the Linux worker / later tier owns it — the

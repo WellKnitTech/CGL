@@ -27,8 +27,14 @@ import logging
 import os
 import re
 import shutil
+import struct
+import io
+import sqlite3
 import subprocess
 import sys
+import tarfile
+import zipfile
+import zlib
 import tempfile
 from pathlib import Path
 
@@ -63,6 +69,9 @@ TOOLS: dict[str, dict[str, str]] = {
     "vol": {"package": "volatility3 (pip)", "version_arg": "--version"},
     "psort": {"package": "plaso", "version_arg": "--version"},
     "log2timeline": {"package": "plaso", "version_arg": "--version"},
+    # tcpdump is an opportunistic fallback only (checked with shutil.which
+    # in pcap_summary); it is not a doctor requirement.
+    "tshark": {"package": "tshark", "version_arg": "-v"},
 }
 
 
@@ -164,7 +173,10 @@ def _read_marker(path: Path) -> dict | None:
 
 def _is_queued(report: dict) -> bool:
     plan = report.get("plan") or {}
-    return report.get("status") == "queued" and plan.get("linux") == "queued"
+    return report.get("status") == "queued" and (
+        plan.get("linux") == "queued" or plan.get("container_inventory") == "queued"
+        or plan.get("mobile_parse") == "queued"
+        or plan.get("pcap_summary") == "queued")
 
 
 def _linux_done(out: Path, name: str) -> bool:
@@ -766,6 +778,160 @@ def plaso(source: Path, coll_dir: Path, tool_versions: dict) -> tuple[str, list[
         except FileNotFoundError:
             pass
 
+# --- mobile_parse stage (mobile_backup) -------------------------------------
+# Stdlib only. iOS: read Manifest.db Files table (domain, relative_path,
+# file_id, blob size) via a temp copy, read-only. Android .ab: parse the
+# header lines, then list the zlib-compressed tar in memory only.
+# Never decrypts (encrypted -> flag only), never extracts backup contents
+# to disk, never runs ALEAPP/iLEAPP (not pinned in analysis/Dockerfile,
+# so full parsing is flagged tool_missing).
+
+MOBILE_INVENTORY_HEADERS = ["collection", "source_file", "sha256", "platform",
+                            "domain", "relativePath", "fileID", "size", "flags"]
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _mobile_source(report: dict, source_root: Path):
+    """Locate the backup artifact: extracted tree, loose file, or zip member.
+
+    Returns ("ios", Path) / ("android", Path) / ("zip", Path) / None.
+    Zip members are read in memory by the caller; nothing is extracted.
+    """
+    extract = report.get("extract")
+    if extract and Path(extract).is_dir():
+        for q in sorted(Path(extract).rglob("*"), key=lambda x: x.as_posix()):
+            if q.is_file() and q.name.lower() == "manifest.db":
+                return "ios", q
+        for q in sorted(Path(extract).rglob("*.ab"), key=lambda x: x.as_posix()):
+            if q.is_file():
+                return "android", q
+    src = resolve_image_source(report, source_root)
+    if src is None:
+        return None
+    if src.suffix.lower() == ".ab":
+        return "android", src
+    if src.suffix.lower() == ".zip":
+        try:
+            with zipfile.ZipFile(src) as zf:
+                names = zf.namelist()
+        except (OSError, zipfile.BadZipFile):
+            return None
+        if any(n.rsplit("/", 1)[-1].lower() == "manifest.db" for n in names):
+            return "zip", src
+        if any(n.lower().endswith(".ab") for n in names):
+            return "zip", src
+    return None
+
+
+def _manifest_rows(manifest_bytes: bytes, collection: str, source_file: str,
+                   sha256: str, flags: list[str]) -> tuple[list[list], list[str]]:
+    """Map Manifest.db Files rows. Encrypted/corrupt DBs flag, never crash."""
+    if not manifest_bytes.startswith(b"SQLite format 3\x00"):
+        return [], flags + ["encrypted_backup"]
+    rows: list[list] = []
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td) / "Manifest.db"
+        tmp.write_bytes(manifest_bytes)
+        try:
+            con = sqlite3.connect(f"file:{tmp}?mode=ro", uri=True)
+            try:
+                cur = con.execute(
+                    "SELECT file_id, domain, relative_path, file FROM Files")
+                for file_id, domain, rel, blob in cur:
+                    rows.append([collection, source_file, sha256, "ios",
+                                 domain or "", rel or "", file_id or "",
+                                 len(blob) if isinstance(blob, (bytes, bytearray)) else 0,
+                                 ";".join(flags)])
+            finally:
+                con.close()
+        except sqlite3.Error:
+            return [], flags + ["encrypted_backup"]
+    return rows, flags
+
+
+def _ab_rows(data: bytes, collection: str, source_file: str, sha256: str,
+             flags: list[str]) -> tuple[list[list], list[str], bool]:
+    """Parse an .ab header + zlib-tar listing. Returns (rows, flags, ok)."""
+    lines = data.split(b"\n", 4)
+    if len(lines) < 4 or lines[0] != b"ANDROID BACKUP":
+        return [], flags + ["probe_required"], False
+    version, compression, encryption = (l.decode("utf-8", errors="replace").strip()
+                                        for l in lines[1:4])
+    header_flags = flags + [f"version={version}", f"compression={compression}",
+                            f"encryption={encryption}"]
+    if encryption.lower() != "none":
+        return [], header_flags + ["encrypted_backup"], True
+    rows = [[collection, source_file, sha256, "android", "", "", "", 0,
+             ";".join(header_flags)]]
+    if compression != "1":
+        return rows, header_flags + ["probe_required"], False
+    try:
+        raw = zlib.decompress(lines[4])
+    except zlib.error:
+        return rows, header_flags + ["truncated_backup"], False
+    try:
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tf:
+            for member in tf:
+                rows.append([collection, source_file, sha256, "android", "",
+                             member.name, "", member.size, ";".join(header_flags)])
+    except (tarfile.TarError, EOFError, OSError):
+        return rows, header_flags + ["truncated_backup"], False
+    return rows, header_flags, True
+
+
+def mobile_parse(report: dict, source_root: Path, out: Path) -> dict:
+    name = report["collection"]
+    coll_dir = out / name
+    coll_dir.mkdir(parents=True, exist_ok=True)
+    stages: dict[str, str] = {}
+    flags: list[str] = ["tool_missing"]  # ALEAPP/iLEAPP not pinned; stdlib only
+    located = _mobile_source(report, source_root)
+    if located is None:
+        stages["mobile_parse"] = "failed"
+        flags.append("source_missing")
+        status = "failed"
+    else:
+        kind, path = located
+        try:
+            sha = _sha256_file(path)
+        except OSError:
+            sha = ""
+        rows: list[list] = []
+        ok = True
+        if kind == "ios":
+            rows, flags = _manifest_rows(path.read_bytes(), name, path.name, sha, flags)
+        elif kind == "android":
+            rows, flags, ok = _ab_rows(path.read_bytes(), name, path.name, sha, flags)
+        else:  # zip: read the member in memory, never extract it
+            try:
+                with zipfile.ZipFile(path) as zf:
+                    member = next((n for n in zf.namelist()
+                                   if n.rsplit("/", 1)[-1].lower() == "manifest.db"), None)
+                    if member is None:
+                        member = next(n for n in zf.namelist() if n.lower().endswith(".ab"))
+                    data = zf.read(member)
+            except (OSError, zipfile.BadZipFile, StopIteration):
+                rows, flags, ok = [], flags + ["probe_required"], False
+            else:
+                if member.rsplit("/", 1)[-1].lower() == "manifest.db":
+                    rows, flags = _manifest_rows(data, name, member, sha, flags)
+                else:
+                    rows, flags, ok = _ab_rows(data, name, member, sha, flags)
+        write_csv(coll_dir / "mobile_inventory.csv", MOBILE_INVENTORY_HEADERS, rows)
+        stages["mobile_parse"] = "success" if ok else "failed"
+        status = "ok" if ok else "failed"
+    marker = {"script_version": SCRIPT_VERSION, "collection": name,
+              "kind": report.get("kind"), "status": status, "stages": stages,
+              "tool_versions": {}, "flags": flags}
+    (out / f"{name}.linux.COMPLETE").write_text(json.dumps(marker, indent=2), encoding="utf-8")
+    return marker
 
 def process_memory(report: dict, source_root: Path, out: Path) -> dict:
     name = report["collection"]
@@ -846,6 +1012,369 @@ def process_disk(report: dict, source_root: Path, out: Path, unzip_root: Path,
     return marker
 
 
+# --- container_inventory stage (container_image) ----------------------------
+# Inventory only: list tar members, parse small manifest/index/config JSON
+# in memory. No image pull, no running containers, no layer extraction.
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def process_container(report: dict, source_root: Path, out: Path) -> dict:
+    name = report["collection"]
+    coll_dir = out / name
+    coll_dir.mkdir(parents=True, exist_ok=True)
+    stages: dict[str, str] = {}
+    flags: list[str] = []
+    source = resolve_image_source(report, source_root)
+    if source is None:
+        stages["container_inventory"] = "failed"
+        flags.append("source_missing")
+        status = "failed"
+    else:
+        try:
+            import ftp_5_0 as mill
+            rows, inv_flags = mill.container_inventory(source, name, _sha256_file(source))
+            write_csv(coll_dir / "container_inventory.csv",
+                      mill.CONTAINER_INVENTORY_HEADERS,
+                      [[r.get(h, "") for h in mill.CONTAINER_INVENTORY_HEADERS]
+                       for r in rows])
+            flags.extend(inv_flags)
+            stages["container_inventory"] = "success" if rows else "failed"
+            status = "ok" if rows else "failed"
+            if not rows:
+                flags.append("container_inventory_empty")
+        except Exception as exc:  # never crash the worker on one collection
+            stages["container_inventory"] = "failed"
+            flags.append(f"container_inventory_error:{type(exc).__name__}")
+            status = "failed"
+    marker = {"script_version": SCRIPT_VERSION, "collection": name,
+              "kind": report.get("kind"), "status": status,
+              "stages": stages, "flags": flags}
+    (out / f"{name}.linux.COMPLETE").write_text(json.dumps(marker, indent=2),
+                                                encoding="utf-8")
+    return marker
+
+
+# --- pcap_summary stage (network_pcap) --------------------------------------
+# Header walk only: packet/interface counts, never payload parsing. tshark
+# (when present) supplies packet counts; otherwise the stdlib walk below
+# does. Corrupt/truncated headers stop the walk and flag, keeping counts
+# gathered so far. The source is hashed in place, never copied or replayed.
+
+PCAP_SUMMARY_HEADERS = ["collection", "source_file", "sha256", "format",
+                        "endianness", "timestamp_resolution", "linktype",
+                        "snaplen", "section_count", "interface_count",
+                        "packet_count", "total_bytes", "tool", "tool_version",
+                        "flags"]
+
+_PCAP_MAGICS = {  # magic bytes -> (endianness, timestamp_resolution)
+    b"\xd4\xc3\xb2\xa1": ("little", "microsecond"),
+    b"\xa1\xb2\xc3\xd4": ("big", "microsecond"),
+    b"\x4d\x3c\xb2\xa1": ("little", "nanosecond"),
+    b"\xa1\xb2\x3c\x4d": ("big", "nanosecond"),
+}
+_PCAPNG_SHB = b"\x0a\x0d\x0d\x0a"
+_PCAPNG_BOM = b"\x1a\x2b\x3c\x4d"
+_MAX_PCAPNG_BLOCK = 64 * 1024 * 1024  # sanity bound; real blocks are far smaller
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _walk_pcap(data: bytes) -> dict:
+    """Stdlib header walk of a classic pcap. Returns summary fields + flags."""
+    info = {"format": "pcap", "endianness": "", "timestamp_resolution": "",
+            "linktype": "", "snaplen": "", "section_count": "1",
+            "interface_count": "1", "packet_count": 0, "total_bytes": 0,
+            "flags": []}
+    if len(data) < 24:
+        info["flags"].append("truncated_header")
+        return info
+    magic = data[:4]
+    if magic not in _PCAP_MAGICS:
+        info["flags"].append("corrupt_header")
+        return info
+    endian, resolution = _PCAP_MAGICS[magic]
+    fmt = "<" if endian == "little" else ">"
+    info.update(endianness=endian, timestamp_resolution=resolution)
+    try:
+        _vmaj, _vmin, _tz, _sig, snaplen, linktype = struct.unpack_from(fmt + "HHIIII", data, 4)
+    except struct.error:
+        info["flags"].append("truncated_header")
+        return info
+    info["snaplen"], info["linktype"] = str(snaplen), str(linktype)
+    off = 24
+    while off < len(data):
+        if len(data) - off < 16:
+            info["flags"].append("truncated_packet_header")
+            break
+        try:
+            _ts_sec, _ts_frac, incl_len, _orig_len = struct.unpack_from(fmt + "IIII", data, off)
+        except struct.error:
+            info["flags"].append("corrupt_packet_header")
+            break
+        off += 16
+        if incl_len > len(data) - off:
+            info["flags"].append("truncated_packet")
+            break
+        info["packet_count"] += 1
+        info["total_bytes"] += incl_len
+        off += incl_len
+    return info
+
+
+def _walk_pcapng(data: bytes) -> dict:
+    """Stdlib block walk of pcapng. Counts sections/IDBs/packets only;
+    packet payloads are skipped via block length, never parsed."""
+    info = {"format": "pcapng", "endianness": "", "timestamp_resolution": "",
+            "linktype": "", "snaplen": "", "section_count": "0",
+            "interface_count": "0", "packet_count": 0, "total_bytes": 0,
+            "flags": []}
+    off = 0
+    while off < len(data):
+        if len(data) - off < 12:
+            info["flags"].append("truncated_block")
+            break
+        if data[off:off + 4] == _PCAPNG_SHB:
+            if len(data) - off < 12 or data[off + 8:off + 12] not in (_PCAPNG_BOM, _PCAPNG_BOM[::-1]):
+                info["flags"].append("corrupt_section_header")
+                break
+            # BOM bytes are 1A 2B 3C 4D in file order for LE, reversed for BE.
+            endian = "little" if data[off + 8:off + 12] == _PCAPNG_BOM else "big"
+            fmt = "<" if endian == "little" else ">"
+            try:
+                block_len = struct.unpack_from(fmt + "I", data, off + 4)[0]
+            except struct.error:
+                info["flags"].append("corrupt_section_header")
+                break
+            if block_len < 12 or block_len > len(data) - off or block_len > _MAX_PCAPNG_BLOCK:
+                info["flags"].append("corrupt_block_length")
+                break
+            info["section_count"] = str(int(info["section_count"]) + 1)
+            info["endianness"] = endian
+            info["timestamp_resolution"] = "microsecond"  # SHB default; IDB tsresol not decoded
+            off += block_len
+            continue
+        # Non-SHB block: endianness comes from the current section.
+        fmt = "<" if info["endianness"] == "little" else ">"
+        try:
+            block_type, block_len = struct.unpack_from(fmt + "II", data, off)
+        except struct.error:
+            info["flags"].append("corrupt_block")
+            break
+        if block_len < 12 or block_len > len(data) - off or block_len > _MAX_PCAPNG_BLOCK:
+            info["flags"].append("corrupt_block_length")
+            break
+        if block_type == 0x00000001:  # Interface Description Block
+            info["interface_count"] = str(int(info["interface_count"]) + 1)
+            if len(data) - off >= 20:
+                try:
+                    info["linktype"] = str(struct.unpack_from(fmt + "H", data, off + 8)[0])
+                except struct.error:
+                    pass
+        elif block_type in (0x00000006, 0x00000003):  # Enhanced / Simple Packet Block
+            info["packet_count"] += 1
+            if block_type == 0x00000006 and len(data) - off >= 28:
+                try:
+                    info["total_bytes"] += struct.unpack_from(fmt + "I", data, off + 20)[0]
+                except struct.error:
+                    pass
+        off += block_len
+    if info["section_count"] == "0" and not info["flags"]:
+        info["flags"].append("corrupt_header")
+    return info
+
+
+def _tshark_packet_counts(source: Path) -> tuple[int, int] | None:
+    """(packet_count, total_bytes) via tshark field output, or None."""
+    proc = run_tool(["tshark", "-r", str(source), "-T", "fields",
+                     "-e", "frame.number", "-e", "frame.len"], timeout=600)
+    if proc is None or proc.returncode != 0:
+        return None
+    count, total = 0, 0
+    for line in proc.stdout.splitlines():
+        parts = line.split("\t")
+        if not parts or not parts[0].strip().isdigit():
+            continue
+        count += 1
+        if len(parts) > 1 and parts[1].strip().isdigit():
+            total += int(parts[1])
+    return (count, total) if count else None
+
+
+def pcap_summary(source: Path, coll_dir: Path, collection: str,
+                 tool_versions: dict) -> tuple[str, dict, list[str]]:
+    """Write pcap_summary.csv for one capture. Returns (status, info, flags)."""
+    coll_dir.mkdir(parents=True, exist_ok=True)
+    flags: list[str] = []
+    if not source.is_file():
+        info = {"format": "", "endianness": "", "timestamp_resolution": "",
+                "linktype": "", "snaplen": "", "section_count": "",
+                "interface_count": "", "packet_count": "", "total_bytes": "",
+                "tool": "", "tool_version": ""}
+        flags.append("source_missing")
+        _write_pcap_summary(coll_dir, collection, source, "", info, flags)
+        return "failed", info, flags
+    try:
+        head = source.read_bytes()[:12]
+    except OSError:
+        head = b""
+    if head.startswith(_PCAPNG_SHB):
+        with open(source, "rb") as fh:
+            data = fh.read()
+        info = _walk_pcapng(data)
+    elif head[:4] in _PCAP_MAGICS:
+        with open(source, "rb") as fh:
+            data = fh.read()
+        info = _walk_pcap(data)
+    else:
+        info = {"format": "", "endianness": "", "timestamp_resolution": "",
+                "linktype": "", "snaplen": "", "section_count": "",
+                "interface_count": "", "packet_count": "", "total_bytes": "",
+                "flags": ["corrupt_header"]}
+    flags.extend(info.pop("flags", []))
+    tool, version = "", ""
+    if shutil.which("tshark"):
+        version = tool_versions.setdefault(
+            "tshark", tool_version("tshark", TOOLS["tshark"]["version_arg"]))
+        counts = _tshark_packet_counts(source)
+        if counts is not None:
+            info["packet_count"], info["total_bytes"] = counts
+            tool = "tshark"
+        else:
+            flags.append("tshark_failed")
+    elif shutil.which("tcpdump"):
+        flags.append("tool_missing")  # tcpdump present but no tshark: walk only
+    else:
+        flags.append("tool_missing")
+    info["tool"], info["tool_version"] = tool, version or ""
+    _write_pcap_summary(coll_dir, collection, source, _sha256_file(source), info, flags)
+    status = "failed" if any(f.startswith(("corrupt", "truncated", "source_missing")) for f in flags) else "success"
+    return status, info, flags
+
+
+def _write_pcap_summary(coll_dir: Path, collection: str, source: Path,
+                        sha256: str, info: dict, flags: list[str]) -> None:
+    row = [collection, str(source), sha256,
+           info.get("format", ""), info.get("endianness", ""),
+           info.get("timestamp_resolution", ""), info.get("linktype", ""),
+           info.get("snaplen", ""), info.get("section_count", ""),
+           info.get("interface_count", ""), str(info.get("packet_count", "")),
+           str(info.get("total_bytes", "")), info.get("tool", ""),
+           info.get("tool_version", ""), ";".join(flags)]
+    write_csv(coll_dir / "pcap_summary.csv", PCAP_SUMMARY_HEADERS, [row])
+
+
+def process_pcap(report: dict, source_root: Path, out: Path) -> dict:
+    name = report["collection"]
+    coll_dir = out / name
+    coll_dir.mkdir(parents=True, exist_ok=True)
+    tool_versions: dict[str, str | None] = {}
+    stages: dict[str, str] = {}
+    flags: list[str] = []
+    source = resolve_image_source(report, source_root)
+    if source is None:
+        stages["pcap_summary"] = "failed"
+        flags.append("source_missing")
+        status = "failed"
+    else:
+        pcap_status, _info, pcap_flags = pcap_summary(source, coll_dir, name, tool_versions)
+        stages["pcap_summary"] = pcap_status
+        flags.extend(pcap_flags)
+        status = "ok" if pcap_status == "success" else "failed"
+    marker = {"script_version": SCRIPT_VERSION, "collection": name, "kind": report.get("kind"),
+              "status": status, "stages": stages, "tool_versions": tool_versions, "flags": flags}
+    (out / f"{name}.linux.COMPLETE").write_text(json.dumps(marker, indent=2), encoding="utf-8")
+    return marker
+
+
+def process_memory(report: dict, source_root: Path, out: Path) -> dict:
+    name = report["collection"]
+    coll_dir = out / name
+    coll_dir.mkdir(parents=True, exist_ok=True)
+    tool_versions: dict[str, str | None] = {}
+    stages: dict[str, str] = {}
+    flags: list[str] = []
+    image = resolve_image_source(report, source_root)
+    if image is None:
+        stages["volatility"] = "failed"
+        flags.append("source_missing")
+        status = "failed"
+    else:
+        vol_status, _info, vol_flags = volatility(image, coll_dir, tool_versions)
+        stages["volatility"] = vol_status
+        flags.extend(vol_flags)
+        status = "ok" if vol_status == "success" else "failed"
+    marker = {"script_version": SCRIPT_VERSION, "collection": name, "kind": report.get("kind"),
+              "status": status, "stages": stages, "tool_versions": tool_versions, "flags": flags}
+    (out / f"{name}.linux.COMPLETE").write_text(json.dumps(marker, indent=2), encoding="utf-8")
+    return marker
+
+
+def resolve_image_source(report: dict, source_root: Path) -> Path | None:
+    for key in ("source", "archive"):
+        value = report.get(key)
+        if value:
+            p = Path(value)
+            if p.is_file():
+                return p
+            candidate = source_root / p.name
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def process_disk(report: dict, source_root: Path, out: Path, unzip_root: Path,
+                 bulk: bool = False, plaso_enabled: bool = True) -> dict:
+    name = report["collection"]
+    coll_dir = out / name
+    coll_dir.mkdir(parents=True, exist_ok=True)
+    tool_versions: dict[str, str | None] = {}
+    stages: dict[str, str] = {}
+    flags: list[str] = []
+    image = resolve_image_source(report, source_root)
+    if image is None:
+        stages["image_probe"] = "failed"
+        flags.append("source_missing")
+        status = "failed"
+    else:
+        probe_status, _info = image_probe(image, coll_dir, tool_versions)
+        stages["image_probe"] = probe_status
+        if probe_status != "success":
+            flags.append("image_probe_failed")
+            status = "failed"
+        else:
+            tsk_status, _p, _f, _rows = sleuth_kit(image, coll_dir, unzip_root / name / "tsk", tool_versions)
+            stages["sleuth_kit"] = tsk_status
+            if tsk_status != "success":
+                flags.append("sleuth_kit_failed")
+                status = "failed"
+            else:
+                status = "ok"
+                if bulk:
+                    stages["bulk_extractor"] = run_bulk_extractor(image, coll_dir, coll_dir / "bulk")
+                    if stages["bulk_extractor"] != "success":
+                        flags.append("bulk_extractor_failed")
+            # Plaso is independent of TSK: a probe success is enough to
+            # try it, and its outcome never changes the disk status.
+            if plaso_enabled:
+                plaso_status, plaso_flags = plaso(image, coll_dir, tool_versions)
+                stages["plaso_timeline"] = plaso_status
+                flags.extend(plaso_flags)
+    marker = {"script_version": SCRIPT_VERSION, "collection": name, "kind": report.get("kind"),
+              "status": status, "stages": stages, "tool_versions": tool_versions, "flags": flags}
+    (out / f"{name}.linux.COMPLETE").write_text(json.dumps(marker, indent=2), encoding="utf-8")
+    return marker
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=f"CGL Linux worker {SCRIPT_VERSION} — disk/memory image stages")
     p.add_argument("--source", default=None, help="Collections source root")
@@ -893,8 +1422,14 @@ def main(argv: list[str] | None = None) -> int:
             if entry.get("kind") == "disk_image":
                 results.append(process_disk(entry, source, out, unzip_root, bulk=bulk,
                                             plaso_enabled=do_plaso))
+            elif entry.get("kind") == "mobile_backup":
+                results.append(mobile_parse(entry, source, out))
+            elif entry.get("kind") == "network_pcap":
+                results.append(process_pcap(entry, source, out))
             elif entry.get("kind") == "memory_image":
                 results.append(process_memory(entry, source, out))
+            elif entry.get("kind") == "container_image":
+                results.append(process_container(entry, source, out))
         print(json.dumps({
             "version": SCRIPT_VERSION,
             "status": "ok",

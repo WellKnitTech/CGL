@@ -72,7 +72,7 @@
     "kind": "disk_image",
     "single": true,
     "head": {
-      "host1.E01": "EVF\t\r\n\u00ff\u0000\u0001\u0000\u0001\u0000\u0000"
+      "host1.E01": "EVF\t\r\nÿ\u0000\u0001\u0000\u0001\u0000\u0000"
     }
   },
   {
@@ -132,7 +132,7 @@
     "kind": "disk_image",
     "single": true,
     "head": {
-      "host6.qcow2": "QFI\u00fb\u0000\u0000\u0000\u0002"
+      "host6.qcow2": "QFIû\u0000\u0000\u0000\u0002"
     }
   },
   {
@@ -354,5 +354,578 @@
       "m365-audit.jsonl": "{\"UnifiedAuditLog\": true, \"Operation\": \"UserLoggedIn\"}\n"
     },
     "kind": "cloud_m365"
+  },
+  {
+    "name": "capture.pcapng",
+    "paths": [
+      "capture.pcapng"
+    ],
+    "tree": {},
+    "kind": "network_pcap",
+    "single": true,
+    "head": {
+      "capture.pcapng": "\n\r\r\n\u0000\u0000\u0000\u0000\u001a+<M"
+    }
+  },
+  {
+    "name": "capture-le.pcap",
+    "paths": [
+      "capture-le.pcap"
+    ],
+    "tree": {},
+    "kind": "network_pcap",
+    "single": true,
+    "head": {
+      "capture-le.pcap": "ÔÃ²¡\u0000\u0000\u0000\u0000"
+    }
+  },
+  {
+    "name": "capture-be.pcap",
+    "paths": [
+      "capture-be.pcap"
+    ],
+    "tree": {},
+    "kind": "network_pcap",
+    "single": true,
+    "head": {
+      "capture-be.pcap": "¡²ÃÔ\u0000\u0000\u0000\u0000"
+    }
+  },
+  {
+    "name": "capture-nano.pcap",
+    "paths": [
+      "capture-nano.pcap"
+    ],
+    "tree": {},
+    "kind": "network_pcap",
+    "single": true,
+    "head": {
+      "capture-nano.pcap": "M<²¡\u0000\u0000\u0000\u0000"
+    }
+  },
+  {
+    "name": "capture.bin",
+    "paths": [
+      "capture.bin"
+    ],
+    "tree": {},
+    "kind": "network_pcap",
+    "single": true,
+    "head": {
+      "capture.bin": "\n\r\r\n\u0000\u0000\u0000\u0000\u001a+<M"
+    }
+  },
+  {
+    "name": "capture-only.pcap",
+    "paths": [
+      "capture-only.pcap"
+    ],
+    "tree": {},
+    "kind": "network_pcap",
+    "single": true,
+    "head": {
+      "capture-only.pcap": "\u0000\u0000\u0000\u0000"
+    },
+    "flags": [
+      "pcap_probe_required"
+    ]
+  },
+  {
+    "name": "vpc-flow.log",
+    "paths": [
+      "vpc-flow.log"
+    ],
+    "tree": {
+      "vpc-flow.log": "2 123456789012 i-0123456789abcdef0 192.0.2.10 198.51.100.20 443 80 6 10 1000 1700000000 1700000060 ACCEPT OK\n"
+    },
+    "kind": "network_flow"
+  },
+  {
+    "name": "vpc-flow-v5.log",
+    "paths": [
+      "vpc-flow-v5.log"
+    ],
+    "tree": {
+      "vpc-flow-v5.log": "5 123456789012 i-0123456789abcdef0 192.0.2.10 198.51.100.20 443 80 6 10 1000 1700000000 1700000060 ACCEPT OK\n"
+    },
+    "kind": "network_flow"
+  },
+  {
+    "name": "flow.ipfix",
+    "paths": [
+      "flow.ipfix"
+    ],
+    "tree": {},
+    "kind": "network_flow",
+    "single": true,
+    "head": {
+      "flow.ipfix": "\u0000\n\u0000\u0000\u0000\u0000"
+    }
+  },
+  {
+    "name": "conn.log",
+    "paths": [
+      "conn.log"
+    ],
+    "tree": {
+      "conn.log": "#separator \\x09\n#set_separator ,\n#empty_field (empty)\n#unset_field -\n#path conn\n#fields ts uid id.orig_h id.orig_p id.resp_h id.resp_p proto service duration orig_bytes resp_bytes conn_state\n#types time string addr port addr port enum string interval count count string\n1700000000.0 C1 192.0.2.10 443 198.51.100.20 80 tcp http 1.0 100 200 SF\n"
+    },
+    "kind": "zeek"
+  },
+  {
+    "name": "conn.json",
+    "paths": [
+      "conn.json"
+    ],
+    "tree": {
+      "conn.json": "{\"x-zeek\": {\"version\": \"8.1.0\"}, \"ts\": 1700000000.0, \"uid\": \"C1\", \"id\": {\"orig_h\": \"192.0.2.10\"}}\n"
+    },
+    "kind": "zeek"
+  },
+  {
+    "name": "message.eml",
+    "paths": [
+      "message.eml"
+    ],
+    "tree": {
+      "message.eml": "From: cbravo@example.com\nTo: analyst@example.com\nSubject: Test\nDate: Thu, 24 Dec 2026 00:00:00 +0000\n\nBody\n"
+    },
+    "kind": "email_mailbox"
+  },
+  {
+    "name": "mailbox.mbox",
+    "paths": [
+      "mailbox.mbox"
+    ],
+    "tree": {
+      "mailbox.mbox": "From cbravo@example.com Thu Dec 24 00:00:00 2026\nFrom: cbravo@example.com\nSubject: Test\n\nBody\n"
+    },
+    "kind": "email_mailbox"
+  },
+  {
+    "name": "message.msg",
+    "paths": [
+      "message.msg"
+    ],
+    "tree": {},
+    "kind": "email_mailbox",
+    "single": true,
+    "head": {
+      "message.msg": "ÐÏ\u0011à¡±\u001aá\u0000\u0000\u0000\u0000"
+    }
+  },
+  {
+    "name": "store.pst",
+    "paths": [
+      "store.pst"
+    ],
+    "tree": {},
+    "kind": "email_mailbox",
+    "single": true,
+    "head": {
+      "store.pst": "!\"SDBC\u0000\u0000\u0000\u0000"
+    }
+  },
+  {
+    "name": "store.bin",
+    "paths": [
+      "store.bin"
+    ],
+    "tree": {},
+    "kind": "email_mailbox",
+    "single": true,
+    "head": {
+      "store.bin": "!\"SDBC\u0000\u0000\u0000\u0000"
+    }
+  },
+  {
+    "name": "store.edb",
+    "paths": [
+      "store.edb"
+    ],
+    "tree": {},
+    "kind": "email_mailbox",
+    "single": true,
+    "head": {
+      "store.edb": "ó&N\u0000\u0000\u0000\u0000"
+    }
+  },
+  {
+    "name": "History",
+    "paths": [
+      "History"
+    ],
+    "tree": {},
+    "kind": "browser_artifacts",
+    "single": true,
+    "head": {
+      "History": "SQLite format 3\u0000"
+    },
+    "flags": [
+      "probe_required"
+    ]
+  },
+  {
+    "name": "places.sqlite",
+    "paths": [
+      "places.sqlite"
+    ],
+    "tree": {},
+    "kind": "browser_artifacts",
+    "single": true,
+    "head": {
+      "places.sqlite": "SQLite format 3\u0000"
+    },
+    "flags": [
+      "probe_required"
+    ]
+  },
+  {
+    "name": "ios-backup.zip",
+    "paths": [
+      "Manifest.db",
+      "Info.plist",
+      "Manifest.plist"
+    ],
+    "tree": {
+      "Info.plist": "<plist><dict><key>Device Name</key><string>demo</string></dict></plist>",
+      "Manifest.plist": "<plist><dict><key>IsEncrypted</key><false/></dict></plist>"
+    },
+    "kind": "mobile_backup",
+    "head": {
+      "Manifest.db": "SQLite format 3\u0000"
+    }
+  },
+  {
+    "name": "ios-backup-enc.zip",
+    "paths": [
+      "Manifest.db",
+      "Info.plist",
+      "Manifest.plist"
+    ],
+    "tree": {
+      "Info.plist": "<plist><dict><key>Device Name</key><string>demo</string></dict></plist>",
+      "Manifest.plist": "<plist><dict><key>IsEncrypted</key><true/></dict></plist>"
+    },
+    "kind": "mobile_backup",
+    "head": {
+      "Manifest.db": "SQLite format 3\u0000"
+    },
+    "flags": [
+      "encrypted_backup"
+    ]
+  },
+  {
+    "name": "backup.ab",
+    "paths": [
+      "backup.ab"
+    ],
+    "tree": {},
+    "kind": "mobile_backup",
+    "single": true,
+    "head": {
+      "backup.ab": "ANDROID BACKUP\n1\n0\nnone\n"
+    }
+  },
+  {
+    "name": "backup-enc.ab",
+    "paths": [
+      "backup-enc.ab"
+    ],
+    "tree": {},
+    "kind": "mobile_backup",
+    "single": true,
+    "head": {
+      "backup-enc.ab": "ANDROID BACKUP\n1\n0\nAES-256\n"
+    },
+    "flags": [
+      "encrypted_backup"
+    ]
+  },
+  {
+    "name": "okta.jsonl",
+    "paths": [
+      "okta.jsonl"
+    ],
+    "tree": {
+      "okta.jsonl": "{\"eventType\": \"user.authentication.auth_via_password\", \"published\": \"2026-12-24T00:00:00Z\", \"actor\": {\"id\": \"00u1\", \"type\": \"user\"}}\n"
+    },
+    "kind": "identity_logs"
+  },
+  {
+    "name": "workspace.json",
+    "paths": [
+      "workspace.json"
+    ],
+    "tree": {
+      "workspace.json": "{\"kind\": \"admin#reports:activity\", \"id\": \"1\", \"time\": \"2026-12-24T00:00:00Z\", \"actor\": {\"email\": \"cbravo@example.com\"}, \"events\": [{\"type\": \"login\"}]}\n"
+    },
+    "kind": "identity_logs"
+  },
+  {
+    "name": "entra-audit.json",
+    "paths": [
+      "entra-audit.json"
+    ],
+    "tree": {
+      "entra-audit.json": "{\"operationName\": \"Add member to role\", \"initiatedBy\": {\"user\": {\"userPrincipalName\": \"cbravo@example.com\"}}, \"result\": \"success\"}\n"
+    },
+    "kind": "identity_logs"
+  },
+  {
+    "name": "oci-layout.zip",
+    "paths": [
+      "oci-layout",
+      "index.json"
+    ],
+    "tree": {
+      "oci-layout": "{\"imageLayoutVersion\": \"1.0.0\"}",
+      "index.json": "{\"schemaVersion\": 2, \"manifests\": [{\"mediaType\": \"application/vnd.oci.image.manifest.v1+json\", \"digest\": \"sha256:abc\", \"platform\": {\"os\": \"linux\", \"architecture\": \"amd64\"}}]}\n"
+    },
+    "kind": "container_image"
+  },
+  {
+    "name": "docker-save.tar",
+    "paths": [
+      "manifest.json",
+      "repositories"
+    ],
+    "tree": {
+      "manifest.json": "[{\"Config\": \"abc.json\", \"RepoTags\": [\"demo:latest\"], \"Layers\": [\"layer.tar\"]}]\n"
+    },
+    "kind": "container_image"
+  },
+  {
+    "name": "layer-only.tar",
+    "paths": [
+      "layer.tar"
+    ],
+    "tree": {},
+    "kind": "unknown"
+  },
+  {
+    "name": "app.db",
+    "paths": [
+      "app.db"
+    ],
+    "tree": {},
+    "kind": "database",
+    "single": true,
+    "head": {
+      "app.db": "SQLite format 3\u0000"
+    },
+    "flags": [
+      "probe_required"
+    ]
+  },
+  {
+    "name": "dump.sql",
+    "paths": [
+      "dump.sql"
+    ],
+    "tree": {
+      "dump.sql": "-- MySQL dump 10.13\nCREATE TABLE `events` (`id` int);\n"
+    },
+    "kind": "database"
+  },
+  {
+    "name": "velo-sqlite-inside.zip",
+    "paths": [
+      "Results/events.json",
+      "collection.json",
+      "History"
+    ],
+    "tree": {},
+    "kind": "velo_windows",
+    "head": {
+      "History": "SQLite format 3\u0000"
+    }
+  },
+  {
+    "name": "plain.zip",
+    "paths": [
+      "readme.txt"
+    ],
+    "tree": {},
+    "kind": "unknown"
+  },
+  {
+    "name": "okta-export.csv",
+    "paths": [
+      "okta-export.csv"
+    ],
+    "tree": {
+      "okta-export.csv": "published,eventType,actor.id,actor.type,client.ipAddress,client.userAgent,outcome.result,target.id,target.type,uuid\n2026-12-24T00:00:00Z,user.authentication.auth_via_password,00u1,user,203.0.113.10,TestAgent/1.0,SUCCESS,00u1,user,11111111-2222-3333-4444-555555555555\n"
+    },
+    "kind": "identity_logs"
+  },
+  {
+    "name": "entra-audit.csv",
+    "paths": [
+      "entra-audit.csv"
+    ],
+    "tree": {
+      "entra-audit.csv": "activityDateTime,activityDisplayName,initiatedBy.user.userPrincipalName,targetResources,result,ipAddress\n2026-12-24T00:00:00Z,Add member to role,cbravo@example.com,\"[{\\\"userPrincipalName\\\": \\\"cbravo@example.com\\\", \\\"id\\\": \\\"22222222-3333-4444-5555-666666666666\\\"}]\",success,203.0.113.10\n"
+    },
+    "kind": "identity_logs"
+  },
+  {
+    "name": "workspace-export.csv",
+    "paths": [
+      "workspace-export.csv"
+    ],
+    "tree": {
+      "workspace-export.csv": "time,actor.email,actor.uniqueId,events.type,resource.type,resource.id,events.ipAddress,events.result\n2026-12-24T00:00:00Z,cbravo@example.com,101,login,USER,101,203.0.113.10,success\n"
+    },
+    "kind": "identity_logs"
+  },
+  {
+    "name": "postgres.sql",
+    "paths": [
+      "postgres.sql"
+    ],
+    "tree": {
+      "postgres.sql": "-- PostgreSQL database dump\nCREATE TABLE public.events (id integer);\n"
+    },
+    "kind": "database"
+  },
+  {
+    "name": "generic.sql",
+    "paths": [
+      "generic.sql"
+    ],
+    "tree": {
+      "generic.sql": "CREATE TABLE IF NOT EXISTS public.events (id INTEGER);\n"
+    },
+    "kind": "database"
+  },
+  {
+    "name": "proprietary.sql",
+    "paths": [
+      "proprietary.sql"
+    ],
+    "tree": {
+      "proprietary.sql": "INSERT INTO events VALUES (1);\n"
+    },
+    "kind": "database",
+    "flags": [
+      "probe_required"
+    ]
+  },
+  {
+    "name": "encrypted.db",
+    "paths": [
+      "encrypted.db"
+    ],
+    "tree": {},
+    "kind": "database",
+    "head": {
+      "encrypted.db": "SQLCipher encrypted database"
+    },
+    "flags": [
+      "encrypted_database"
+    ]
+  },
+  {
+    "name": "Cookies",
+    "paths": [
+      "Cookies"
+    ],
+    "tree": {},
+    "kind": "browser_artifacts",
+    "single": true,
+    "head": {
+      "Cookies": "SQLite format 3\u0000"
+    },
+    "flags": [
+      "probe_required"
+    ]
+  },
+  {
+    "name": "cookies.sqlite",
+    "paths": [
+      "cookies.sqlite"
+    ],
+    "tree": {},
+    "kind": "browser_artifacts",
+    "single": true,
+    "head": {
+      "cookies.sqlite": "SQLite format 3\u0000"
+    },
+    "flags": [
+      "probe_required"
+    ]
+  },
+  {
+    "name": "History.db",
+    "paths": [
+      "History.db"
+    ],
+    "tree": {},
+    "kind": "browser_artifacts",
+    "single": true,
+    "head": {
+      "History.db": "SQLite format 3\u0000"
+    },
+    "flags": [
+      "probe_required"
+    ]
+  },
+  {
+    "name": "Login Data",
+    "paths": [
+      "Login Data"
+    ],
+    "tree": {},
+    "kind": "database",
+    "single": true,
+    "head": {
+      "Login Data": "SQLite format 3\u0000"
+    },
+    "flags": [
+      "probe_required"
+    ]
+  },
+  {
+    "name": "Web Data",
+    "paths": [
+      "Web Data"
+    ],
+    "tree": {},
+    "kind": "database",
+    "single": true,
+    "head": {
+      "Web Data": "SQLite format 3\u0000"
+    },
+    "flags": [
+      "probe_required"
+    ]
+  },
+  {
+    "name": "capture-nano-be.pcap",
+    "paths": [
+      "capture-nano-be.pcap"
+    ],
+    "tree": {},
+    "kind": "network_pcap",
+    "single": true,
+    "head": {
+      "capture-nano-be.pcap": "¡²<M\u0000\u0000\u0000\u0000"
+    }
+  },
+  {
+    "name": "capture-bad-bom.pcapng",
+    "paths": [
+      "capture-bad-bom.pcapng"
+    ],
+    "tree": {},
+    "kind": "network_pcap",
+    "single": true,
+    "head": {
+      "capture-bad-bom.pcapng": "\n\r\r\n\u0000\u0000\u0000\u0000\u0012+<M"
+    },
+    "flags": [
+      "pcap_probe_required"
+    ]
   }
 ]

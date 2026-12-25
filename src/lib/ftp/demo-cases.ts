@@ -120,4 +120,87 @@ export const DEMO_CASES: DemoCase[] = [
       "mem-01.mem": "memory image placeholder (demo: queued for the Linux worker, never parsed here)",
     },
   },
+  {
+    id: "pcap-01",
+    title: "pcap-01",
+    subtitle: "Network · PCAP",
+    archiveName: "pcap-01-capture.pcapng",
+    tree: {
+      "capture.pcapng": "\x0a\x0d\x0d\x0a\x1a\x2b\x3c\x4d pcapng placeholder (demo: header probe only, never dissected)",
+    },
+  },
+  {
+    id: "flow-01",
+    title: "flow-01",
+    subtitle: "Network · Flow",
+    archiveName: "flow-01-vpc-20260903.txt",
+    tree: {
+      "vpc-flow-20260903.txt": "2 123456789012 eni-0123456789abcdef0 192.0.2.10 198.51.100.20 443 52000 6 12 4800 1756920000 1756920060 ACCEPT OK\n2 123456789012 eni-0123456789abcdef0 192.0.2.10 203.0.113.7 22 52100 6 3 240 1756920100 1756920110 REJECT OK\n",
+    },
+  },
+  {
+    id: "zeek-01",
+    title: "zeek-01",
+    subtitle: "Zeek",
+    archiveName: "zeek-01-20260903.tar.gz",
+    tree: {
+      "conn.log": "#separator \\x09\n#set_separator\t,\n#empty_field\t(empty)\n#unset_field\t-\n#path\tconn\n#fields\tts\tuid\tid.orig_h\tid.orig_p\tid.resp_h\tid.resp_p\tproto\tservice\tduration\torig_bytes\tresp_bytes\tconn_state\n#types\ttime\tstring\taddr\tport\taddr\tport\tenum\tstring\tinterval\tcount\tcount\tstring\n1756920000.000000\tC1\t192.0.2.10\t52000\t198.51.100.20\t443\ttcp\thttp\t1.2\t4800\t1200\tSF\n",
+    },
+  },
+  {
+    id: "mail-01",
+    title: "mail-01",
+    subtitle: "Email · Mailbox",
+    archiveName: "mail-01-cbravo.mbox",
+    tree: {
+      "cbravo.mbox": "From: cbravo@example.invalid\nTo: cbravo@example.invalid\nSubject: Demo incident note\nDate: Wed, 03 Sep 2026 19:00:00 +0000\nContent-Type: text/plain; charset=utf-8\n\nDemo message for cbravo. Fictional content only.\n",
+    },
+  },
+  {
+    id: "browser-01",
+    title: "browser-01",
+    subtitle: "Browser Artifacts",
+    archiveName: "browser-01-chromium.zip",
+    tree: {
+      "Chrome/User Data/Default/History": "SQLite format 3\x00 browser History placeholder (demo: SQLite header + basename only, no rows parsed)",
+    },
+  },
+  {
+    id: "identity-01",
+    title: "identity-01",
+    subtitle: "Identity Logs",
+    archiveName: "identity-01-okta.jsonl",
+    tree: {
+      "okta-20260903.jsonl": `{"eventType":"user.authentication.success","published":"2026-09-03T19:01:11Z","actor":{"alternateId":"cbravo@example.invalid","type":"User"},"outcome":{"result":"SUCCESS"},"client":{"ipAddress":"192.0.2.44"}}\n{"eventType":"user.mfa.factor.activate","published":"2026-09-03T19:05:02Z","actor":{"alternateId":"cbravo@example.invalid","type":"User"},"outcome":{"result":"SUCCESS"},"client":{"ipAddress":"192.0.2.44"}}\n`,
+    },
+  },
+  {
+    id: "mobile-01",
+    title: "mobile-01",
+    subtitle: "Mobile Backup",
+    archiveName: "mobile-01-ios.zip",
+    tree: {
+      "Manifest.db": "iOS backup Manifest.db placeholder (demo: pair detection only, hash in place)",
+      "Info.plist": "<plist><dict><key>Device Name</key><string>demo-phone</string></dict></plist>",
+    },
+  },
+  {
+    id: "container-01",
+    title: "container-01",
+    subtitle: "Container Image",
+    archiveName: "container-01-oci.tar",
+    tree: {
+      "oci-layout": '{"imageLayoutVersion": "1.0.0"}',
+      "index.json": '{"schemaVersion": 2, "manifests": [{"mediaType": "application/vnd.oci.image.manifest.v1+json"}]}',
+    },
+  },
+  {
+    id: "db-01",
+    title: "db-01",
+    subtitle: "Database",
+    archiveName: "db-01-dump.sql",
+    tree: {
+      "dump.sql": "-- MySQL dump 10.13\nCREATE TABLE `users` (`id` int, `name` varchar(64));\n",
+    },
+  },
 ];

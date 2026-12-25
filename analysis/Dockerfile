@@ -14,6 +14,8 @@ ENV DEBIAN_FRONTEND=noninteractive PIP_BREAK_SYSTEM_PACKAGES=1
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl git python3 python3-pip \
+      tshark=4.4.19-0+deb13u1 \
+      tcpdump=4.99.5-2 \
       sleuthkit=4.12.1+dfsg-3 \
       ewf-tools=20140816-1+b1 \
       afflib-tools=3.7.21-1 \

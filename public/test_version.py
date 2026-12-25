@@ -9,5 +9,5 @@ class Version(unittest.TestCase):
         self.assertEqual(mill.SCRIPT_VERSION, Path(__file__).resolve().parents[1].joinpath("VERSION").read_text().strip())
     def test_cli_version(self):
         r = subprocess.run([sys.executable, str(Path(__file__).with_name("ftp_5_0.py")), "--version"], capture_output=True, text=True)
-        self.assertEqual(r.stdout.strip(), "5.1.1")
+        self.assertEqual(r.stdout.strip(), "5.2.0")
 if __name__ == "__main__": unittest.main()
