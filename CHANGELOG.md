@@ -5,7 +5,7 @@ All notable changes to CGL are documented here. Format follows
 `vX.Y.Z` Git tags, and the release workflow publishes the `## [X.Y.Z]`
 section as the GitHub Release notes.
 
-## [Unreleased]
+## [5.2.0] - 2026-12-25
 
 ### Added
 
